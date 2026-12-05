@@ -8,6 +8,8 @@ Without it, every request is answered at once.
 
 --fail-over K answers 503 while more than K connections are open.
 --hold-over K reads, but never answers, every connection past the first K.
+--close-over K holds at most K connections: one more is closed as it comes in,
+the way a server out of file descriptors or memory drops what it can't keep.
 
 Binds an ephemeral port on 127.0.0.1 and prints "PORT <n>".
 """
@@ -27,6 +29,7 @@ async def main():
     ap.add_argument("--service-ms", type=float, default=0.0)
     ap.add_argument("--fail-over", type=int, default=0)
     ap.add_argument("--hold-over", type=int, default=0)
+    ap.add_argument("--close-over", type=int, default=0)
     args = ap.parse_args()
 
     soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
@@ -36,6 +39,9 @@ async def main():
     state = {"open": 0, "accepted": 0}
 
     async def handle(reader, writer):
+        if args.close_over and state["open"] >= args.close_over:
+            writer.close()
+            return
         state["open"] += 1
         state["accepted"] += 1
         held = args.hold_over and state["accepted"] > args.hold_over

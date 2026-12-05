@@ -200,6 +200,10 @@ typedef struct worker {
        latency counts from the slot. 0 = not in use. */
     uint64_t                  slot_ns;
     uint64_t                  slot_base_ns;      /* slot 0 is due then */
+    /* The step ramp with --rate: each connection's slot in the interval is its index
+       with the bits mirrored behind the binary point (conn_start_requests), so the
+       connections a step has open - always the first ones - lie evenly over it */
+    int                       spread_slots;
     uint64_t                  slot_next;         /* the oldest slot not yet sent */
     free_entry_t             *free_q;
     int                       free_cap;
@@ -222,7 +226,7 @@ void worker_init(worker_t *w, int id,
                  int connect_limit, int conn_target, uint64_t ramp_p99_us,
                  int num_active, int active_offset, int total_active,
                  int ramp_floor, uint64_t ramp_up_ns, double ramp_frac,
-                 uint64_t slot_ns, uint64_t slot_base_ns,
+                 uint64_t slot_ns, uint64_t slot_base_ns, int spread_slots,
                  volatile int *running);
 
 /* Main event loop — blocks until *running == 0 */

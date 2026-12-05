@@ -195,15 +195,23 @@ When the window closes, every worker closes its own connections before gcannon e
 # From 64 connections, doubled every step, until p99 goes over 5 ms or the
 # fleet reaches 8192; each step measures for 5s
 gcannon http://localhost:8080/ -t 8 -c 8192 -d 5s --ramp 64 --ramp-p99 5ms
+
+# How many connections a server holds: from 1024, 50K more every step, each
+# connection sending one request every 4 s (--rate is the rate at -c), until a
+# step's connections fail, its p99 goes over 100 ms, or the fleet reaches a million
+gcannon http://127.0.0.1:8080/ -t 64 -c 1000000 -d 10s --ramp 1024 --ramp-step +50000 \
+    --ramp-p99 100ms --rate 250000 --addr-span 32 --connect-limit 512 --warmup-max 60s
 ```
 
 `--ramp-p99` finds how many connections a server takes before its p99 goes over a threshold. The fleet grows a step at a time and stays open in between. Each step opens its new connections, waits until they are up (like the warmup, within `--warmup-max`, then `--settle`), measures one `-d` window, and checks it. The ramp stops at the first step that fails, or at `-c`.
 
 - **Steps.** `--ramp <n>` is the first step's connection count (one per thread by default). `--ramp-step x2` (the default) multiplies it each step, `+256` adds to it. `-c` is the last step.
+- **With `--rate`, every connection keeps its pace.** `--rate` is the rate at `-c`: each connection sends one request every `-c / --rate` seconds, so a step of n connections offers n / c of the rate, and grows it as the fleet does. The connections a step has open are always the first ones, and their send slots are mirrored indices (0, 1/2, 1/4, 3/4 ...) of the interval, so any step's lie evenly over it rather than bunched at its start. The results describe the step they report, so their `Rate:` line (and `--json`'s `rate` block) compares it with that step's share of the rate, not with the rate at `-c`.
 - **p99 once per step, not per request.** Workers record latencies into their histograms as in any other run. As a window closes, each worker copies its stats out from its own thread, and main merges the copies and works out p99 from them. The per-request path doesn't change.
 - **What fails a step.** Its p99 is over the threshold, or:
   - connections could not get a socket (`ulimit -n`);
   - not all of them were set up within `--warmup-max`;
+  - the server closed connections, which gcannon then reopened (not counted with `-r`, where gcannon closes them itself): a server out of file descriptors or memory often accepts and closes what it can't keep;
   - there were no responses;
   - a connection waited the whole window on a request the server never answered;
   - responses had an unexpected status (`-s`);
@@ -213,7 +221,7 @@ gcannon http://localhost:8080/ -t 8 -c 8192 -d 5s --ramp 64 --ramp-p99 5ms
 - **A failing step is measured once more**, straight away, before the ramp stops, so one noisy window doesn't end it early. This doesn't apply when connections lost their sockets, since they never get them back.
 - **Doubling brackets the answer.** The limit lies between the last step that passed and the one that failed. To narrow it, run again from the passing count with `+n` steps.
 
-The step table prints as the ramp goes (on stderr with `--json`). Below it come the results of the last step that passed, or the last step if none did, and then a line that sums up. Here it runs against `tests/ramp_server.py --service-ms 2`, which answers one request at a time in 2 ms each, so p99 grows by about 2 ms per connection:
+The step table prints as the ramp goes (on stderr with `--json`), and stderr marks each window's edges, `gcannon: step 3 window open, 101024 connections` and `gcannon: step 3 window closed`, for a harness that reads the server's own counters (CPU, memory) over exactly the windows measured. Below it come the results of the last step that passed, or the last step if none did, and then a line that sums up. Here it runs against `tests/ramp_server.py --service-ms 2`, which answers one request at a time in 2 ms each, so p99 grows by about 2 ms per connection:
 
 ```
   Ramp:      from 1 connection, x2 per step, while p99 stays within 12.00ms
@@ -239,16 +247,16 @@ The step table prints as the ramp goes (on stderr with `--json`). Below it come 
     "max_connections": 4,
     "stopped": "p99",
     "steps": [
-      {"connections": 1, "set_up": 1, "active": 1, "elapsed_sec": 1.000, "responses": 479, "rps": 479.00, "latency_us": {"p50": 2079, "p90": 2121, "p99": 2177, "p999": 2230, "samples": 479}, "errors": 0, "unexpected": 0, "silent": 0, "dead": 0, "retry": false, "pass": true},
+      {"connections": 1, "set_up": 1, "active": 1, "elapsed_sec": 1.000, "responses": 479, "rps": 479.00, "latency_us": {"p50": 2079, "p90": 2121, "p99": 2177, "p999": 2230, "samples": 479}, "errors": 0, "unexpected": 0, "silent": 0, "dead": 0, "dropped": 0, "retry": false, "pass": true},
       ...
-      {"connections": 8, "set_up": 8, "active": 8, "elapsed_sec": 1.000, "responses": 478, "rps": 477.93, "latency_us": {"p50": 16600, "p90": 16800, "p99": 16900, "p999": 17000, "samples": 478}, "errors": 0, "unexpected": 0, "silent": 0, "dead": 0, "retry": true, "pass": false, "fail": "p99"}
+      {"connections": 8, "set_up": 8, "active": 8, "elapsed_sec": 1.000, "responses": 478, "rps": 477.93, "latency_us": {"p50": 16600, "p90": 16800, "p99": 16900, "p999": 17000, "samples": 478}, "errors": 0, "unexpected": 0, "silent": 0, "dead": 0, "dropped": 0, "retry": true, "pass": false, "fail": "p99"}
     ]
   }
 ```
 
-`stopped` is the failing step's reason (`p99`, `errors`, `status`, `silent`, `responses`, `setup` or `sockets`), `ceiling`, or `interrupted` after Ctrl-C. `max_connections` is 0 when no step passed, and the exit code is then 1.
+`stopped` is the failing step's reason (`p99`, `errors`, `status`, `silent`, `responses`, `dropped`, `setup` or `sockets`), `ceiling`, or `interrupted` after Ctrl-C. `max_connections` is 0 when no step passed, and the exit code is then 1.
 
-The answer is the concurrency at which p99 holds in a closed loop. A stall there delays only the requests already sent, so it weighs less in p99 than it would for an open stream of requests, which is what `--rate` measures. `--rate` can't be combined with `--ramp-p99`, because it lays its send slots out for the whole fleet, and a fleet part of the way up would send in bursts. `--tui` can't be combined with it either.
+Without `--rate`, the answer is the concurrency at which p99 holds in a closed loop, where every connection always has a request in flight. A stall there delays only the requests already sent, so it weighs less in p99 than it would for an open stream of requests. With `--rate` the steps are such a stream, and the answer is how many connections the server holds at that pace. `--tui` can't be combined with `--ramp-p99`.
 
 ### Idle connections and a timed ramp (`--idle`, `--ramp-up`)
 
