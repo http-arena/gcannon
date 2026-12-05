@@ -402,6 +402,7 @@ static const char *ramp_verdict_name(const ramp_verdict_t v)
     case RAMP_OK:          return "ok";
     case RAMP_SOCKETS:     return "sockets";
     case RAMP_SETUP:       return "setup";
+    case RAMP_DROPPED:     return "dropped";
     case RAMP_RESPONSES:   return "responses";
     case RAMP_SILENT:      return "silent";
     case RAMP_STATUS:      return "status";
@@ -431,6 +432,10 @@ static void ramp_describe(char *buf, const size_t sz, const ramp_step_t *st,
         break;
     case RAMP_SETUP:
         snprintf(buf, sz, "only %d of %d connections set up", st->set_up, st->connections);
+        break;
+    case RAMP_DROPPED:
+        snprintf(buf, sz, "the server closed connections %lu time%s",
+                 st->dropped, plural(st->dropped));
         break;
     case RAMP_RESPONSES:
         snprintf(buf, sz, "no responses");
@@ -462,8 +467,12 @@ void ramp_print_plan(const int start, const double factor, const int increment,
         snprintf(step, sizeof(step), "+%d", increment);
     else
         snprintf(step, sizeof(step), "x%g", factor);
-    printf("  Ramp:      from %d connection%s, %s per step, while p99 stays within %s\n",
-           start, plural((uint64_t)start), step, thr);
+    if (p99_max_us)
+        printf("  Ramp:      from %d connection%s, %s per step, while p99 stays within %s\n",
+               start, plural((uint64_t)start), step, thr);
+    else
+        printf("  Ramp:      from %d connection%s, %s per step, while every connection is up "
+               "and answered\n", start, plural((uint64_t)start), step);
 }
 
 void ramp_print_header(FILE *out)
@@ -499,7 +508,10 @@ void ramp_print_result(const ramp_result_t *r)
     char thr[32];
     format_latency(thr, sizeof(thr), r->p99_max_us);
 
-    printf("  Ramp:       held p99 within %s ", thr);
+    if (r->p99_max_us)
+        printf("  Ramp:       held p99 within %s ", thr);
+    else
+        printf("  Ramp:       held every connection ");
     if (r->best >= 0) {
         const ramp_step_t *b = &r->steps[r->best];
         char p99[32];
@@ -538,11 +550,12 @@ static void ramp_print_json(const ramp_result_t *r)
                "\"latency_us\": {\"p50\": %lu, \"p90\": %lu, \"p99\": %lu, "
                "\"p999\": %lu, \"samples\": %lu}, "
                "\"errors\": %lu, \"unexpected\": %lu, \"silent\": %lu, \"dead\": %lu, "
+               "\"dropped\": %lu, "
                "\"retry\": %s, \"pass\": %s",
                i ? "," : "", st->connections, st->set_up, st->active,
                st->elapsed_sec, st->responses, rps,
                st->p50_us, st->p90_us, st->p99_us, st->p999_us, st->samples,
-               st->errors, st->unexpected, st->silent, st->dead,
+               st->errors, st->unexpected, st->silent, st->dead, st->dropped,
                st->retry ? "true" : "false",
                st->verdict == RAMP_OK ? "true" : "false");
         if (st->verdict != RAMP_OK)

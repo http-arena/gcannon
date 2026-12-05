@@ -163,7 +163,8 @@ typedef struct worker {
        raises it a step at a time (CTL_GROW). num_conns otherwise. */
     int                       conn_target;
     int                       conn_target_next;  /* main's next target, for CTL_GROW */
-    uint64_t                  ramp_p99_us;       /* the threshold, 0 = no ramp */
+    uint64_t                  ramp_p99_us;       /* --ramp-p99's threshold, 0 = none */
+    int                       ramp_on;           /* the step ramp runs */
     worker_stats_t           *snap;              /* the stats as the last window closed */
     struct timespec           snap_at;           /* ...and when that was */
     struct timespec           window_start;      /* when the stats were last zeroed */
@@ -200,6 +201,10 @@ typedef struct worker {
        latency counts from the slot. 0 = not in use. */
     uint64_t                  slot_ns;
     uint64_t                  slot_base_ns;      /* slot 0 is due then */
+    /* The step ramp with --rate: each connection's slot in the interval is its index
+       with the bits mirrored behind the binary point (conn_start_requests), so the
+       connections a step has open - always the first ones - lie evenly over it */
+    int                       spread_slots;
     uint64_t                  slot_next;         /* the oldest slot not yet sent */
     free_entry_t             *free_q;
     int                       free_cap;
@@ -219,10 +224,10 @@ void worker_init(worker_t *w, int id,
                  int cqe_latency, int per_tpl_latency,
                  int tls, const char *tls_sni,
                  uint64_t interval_ns, uint64_t epoch_ns, int total_conns,
-                 int connect_limit, int conn_target, uint64_t ramp_p99_us,
+                 int connect_limit, int conn_target, uint64_t ramp_p99_us, int ramp_on,
                  int num_active, int active_offset, int total_active,
                  int ramp_floor, uint64_t ramp_up_ns, double ramp_frac,
-                 uint64_t slot_ns, uint64_t slot_base_ns,
+                 uint64_t slot_ns, uint64_t slot_base_ns, int spread_slots,
                  volatile int *running);
 
 /* Main event loop — blocks until *running == 0 */

@@ -404,6 +404,19 @@ static long slot_wait_ns(const worker_t *w)
  * period by about ramp/interval. A connection starts at its first slot after
  * it is up: slots that passed while it was still connecting were setup, not
  * owed. A reconnect keeps its schedule and catches up on what it missed. */
+/* i with its 32 bits mirrored behind the binary point: 0, 1/2, 1/4, 3/4, 1/8 ...
+   (the van der Corput sequence). The first k of it, for any k, lie evenly over
+   [0, 1), no gap wider than 2/k. */
+static inline double mirrored(uint32_t i)
+{
+    i = (i << 16) | (i >> 16);
+    i = ((i & 0x00ff00ffu) << 8) | ((i & 0xff00ff00u) >> 8);
+    i = ((i & 0x0f0f0f0fu) << 4) | ((i & 0xf0f0f0f0u) >> 4);
+    i = ((i & 0x33333333u) << 2) | ((i & 0xccccccccu) >> 2);
+    i = ((i & 0x55555555u) << 1) | ((i & 0xaaaaaaaau) >> 1);
+    return (double)i / 4294967296.0;
+}
+
 static void conn_start_requests(worker_t *w, gc_conn_t *c, const int conn_idx)
 {
     if (w->slot_ns) {
@@ -417,9 +430,20 @@ static void conn_start_requests(worker_t *w, gc_conn_t *c, const int conn_idx)
     }
     c->pace_pending = 0;
     if (!c->due_ns) {
-        const double slot = ((double)conn_idx
-                             + (double)w->active_offset / (double)w->total_active)
-                            / (double)w->num_active;
+        /* The step ramp opens a worker's connections in index order, a step at a
+           time, so i/n would bunch the open ones at the start of the interval and
+           the offered rate would come in bursts until the fleet was whole. Mirrored
+           indices spread the open ones evenly whatever the step; the workers keep
+           interleaving by the same offset, which is small beside the gaps. */
+        double slot;
+        if (w->spread_slots) {
+            slot = mirrored((uint32_t)conn_idx)
+                 + (double)w->active_offset / ((double)w->total_active * (double)w->num_active);
+            slot -= (double)(long)slot;
+        } else {
+            slot = ((double)conn_idx + (double)w->active_offset / (double)w->total_active)
+                 / (double)w->num_active;
+        }
         const uint64_t now = now_ns();
         uint64_t due = w->epoch_ns + (uint64_t)((double)w->interval_ns * slot);
         if (due < now)
@@ -825,6 +849,7 @@ void worker_init(worker_t *w,
                  const int connect_limit,
                  const int conn_target,
                  const uint64_t ramp_p99_us,
+                 const int ramp_on,
                  const int num_active,
                  const int active_offset,
                  const int total_active,
@@ -833,6 +858,7 @@ void worker_init(worker_t *w,
                  const double ramp_frac,
                  const uint64_t slot_ns,
                  const uint64_t slot_base_ns,
+                 const int spread_slots,
                  volatile int *running)
 {
     memset(w, 0, sizeof(*w));
@@ -859,9 +885,11 @@ void worker_init(worker_t *w,
     w->timeline          = ramp_up_ns > 0 || num_active < num_conns;
     w->slot_ns           = slot_ns;
     w->slot_base_ns      = slot_base_ns;
+    w->spread_slots      = spread_slots;
     w->conn_target       = conn_target > 0 && conn_target < num_active
                          ? conn_target : num_active;
     w->ramp_p99_us       = ramp_p99_us;
+    w->ramp_on           = ramp_on;
     w->templates         = templates;
     w->num_templates     = num_templates;
     w->pipeline_depth    = pipeline_depth;
@@ -890,7 +918,7 @@ void worker_init(worker_t *w,
         }
     }
 
-    if (ramp_p99_us || w->timeline) {
+    if (ramp_on || w->timeline) {
         /* What main reads at the end of each step (CTL_SNAPSHOT) */
         w->snap = calloc(1, sizeof(*w->snap));
         if (!w->snap) {

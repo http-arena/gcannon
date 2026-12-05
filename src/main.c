@@ -51,6 +51,7 @@ typedef struct thread_ctx {
     int              connect_limit;
     int              conn_target;     /* --ramp-p99: the first step's share */
     uint64_t         ramp_p99_us;
+    int              ramp_on;
     int              num_active;      /* --idle: the rest of num_conns are idle */
     int              active_offset;
     int              total_active;
@@ -59,6 +60,7 @@ typedef struct thread_ctx {
     double           ramp_frac;
     uint64_t         slot_ns;         /* --ramp-up with --rate: the thread's period */
     uint64_t         slot_base_ns;
+    int              spread_slots;    /* the step ramp with --rate */
 } thread_ctx_t;
 
 /* ── URL parser ────────────────────────────────────────────────────── */
@@ -279,10 +281,10 @@ static void *worker_thread(void *arg)
                 ctx->cqe_latency, ctx->per_tpl_latency,
                 ctx->tls, ctx->tls_sni,
                 ctx->interval_ns, ctx->epoch_ns, ctx->total_conns,
-                ctx->connect_limit, ctx->conn_target, ctx->ramp_p99_us,
+                ctx->connect_limit, ctx->conn_target, ctx->ramp_p99_us, ctx->ramp_on,
                 ctx->num_active, ctx->active_offset, ctx->total_active,
                 ctx->ramp_floor, ctx->ramp_up_ns, ctx->ramp_frac,
-                ctx->slot_ns, ctx->slot_base_ns,
+                ctx->slot_ns, ctx->slot_base_ns, ctx->spread_slots,
                 &g_running);
     worker_loop(&ctx->worker);
     worker_close_all(&ctx->worker);
@@ -386,10 +388,12 @@ static uint64_t unexpected_responses(const worker_stats_t *s, const int expected
     return s->responses > expected ? s->responses - expected : 0;
 }
 
-/* ── --ramp-p99 ────────────────────────────────────────────────────── */
+/* ── the step ramp: --ramp-step, --ramp-p99 ──────────────────────────── */
 
 typedef struct ramp_plan {
-    uint64_t p99_us;          /* the threshold; 0 = no ramp */
+    int      on;              /* the step ramp runs: --ramp-step or --ramp-p99 */
+    uint64_t p99_us;          /* --ramp-p99's threshold; 0 = none, only connections and
+                                 responses stop the ramp */
     int      start;           /* the first step's connections */
     double   factor;          /* x<factor> multiplies each step's connections... */
     int      increment;       /* ...or +<n> adds to them (factor is then 0) */
@@ -398,6 +402,7 @@ typedef struct ramp_plan {
     int      settle_sec;      /* --settle, before each step's window */
     int      warmup_max_sec;  /* --warmup-max, for each step's new connections */
     int      expected_status; /* -s */
+    int      reconnect_quota; /* -r: reconnects are gcannon's own, not drops */
 } ramp_plan_t;
 
 /* "5ms", "500us", "1.5s" -> microseconds. The unit is required: a bare number
@@ -488,20 +493,24 @@ static ramp_step_t ramp_evaluate(const worker_stats_t *s, const ramp_plan_t *p,
         .silent      = s->conns_silent,
         .errors      = s->connect_errors + s->read_errors + s->ws_upgrade_failures,
         .unexpected  = unexpected_responses(s, p->expected_status),
+        .dropped     = p->reconnect_quota ? 0 : s->reconnects,
     };
     if (st.dead)                    st.verdict = RAMP_SOCKETS;
     else if (settled < n)           st.verdict = RAMP_SETUP;
+    else if (st.dropped)            st.verdict = RAMP_DROPPED;
     else if (!st.responses)         st.verdict = RAMP_RESPONSES;
     else if (st.silent)             st.verdict = RAMP_SILENT;
     else if (st.unexpected)         st.verdict = RAMP_STATUS;
     else if (st.errors)             st.verdict = RAMP_ERRORS;
-    else if (st.p99_us > p->p99_us) st.verdict = RAMP_P99;
+    else if (p->p99_us && st.p99_us > p->p99_us) st.verdict = RAMP_P99;
     else                            st.verdict = RAMP_OK;
     return st;
 }
 
-/* --ramp-p99: grow one fleet a step at a time, until a step fails or -c is
- * reached. A step opens its new connections and waits for them as the warmup
+/* --ramp-step, --ramp-p99: grow one fleet a step at a time, until a step fails or -c
+ * is reached. A step fails on its connections (not all set up, sockets lost, closed
+ * by the server, errors, a request never answered), on its responses (none, or
+ * unexpected statuses), and, with --ramp-p99, on its p99. A step opens its new connections and waits for them as the warmup
  * does, runs --settle, then measures one -d window: the workers zero their
  * stats as it opens and copy them out as it closes, and main merges the copies
  * and works out p99 from them, once per window. Connections stay open from
@@ -867,7 +876,7 @@ int main(int argc, char **argv)
                             "[--recv-buf <bytes>] [--cqe-latency] [--rate <req/s>] "
                             "[--addr-span <n>] [--connect-limit <n>] "
                             "[--warmup-max <duration>] [--settle <duration>] "
-                            "[--ramp-p99 <latency> [--ramp <conns>] [--ramp-step x2|+<n>]] "
+                            "[--ramp-step x2|+<n> [--ramp <conns>] [--ramp-p99 <latency>]] "
                             "[--idle <conns>|<n>%%] [--ramp <conns> --ramp-up <duration>] "
                             "[--version]\n");
             return 1;
@@ -942,6 +951,10 @@ int main(int argc, char **argv)
         return 1;
     }
 
+    /* --ramp-step alone runs the step ramp without a latency threshold */
+    ramp.on = ramp.p99_us > 0 || ramp_step_set;
+    const char *ramp_flag = ramp.p99_us ? "--ramp-p99" : "--ramp-step";
+
     /* --idle: -c counts them too, and what is left carries the load */
     int num_idle = 0;
     if (idle_set) {
@@ -951,9 +964,9 @@ int main(int argc, char **argv)
                     num_connections);
             return 1;
         }
-        if (ws_mode || tui_mode || ramp.p99_us) {
+        if (ws_mode || tui_mode || ramp.on) {
             fprintf(stderr, "Error: --idle cannot be combined with %s\n",
-                    ws_mode ? "--ws" : tui_mode ? "--tui" : "--ramp-p99");
+                    ws_mode ? "--ws" : tui_mode ? "--tui" : ramp_flag);
             return 1;
         }
         if (num_connections - num_idle < num_threads) {
@@ -967,18 +980,14 @@ int main(int argc, char **argv)
 
     /* --ramp-up: opens the rest of the connections, the idle ones included,
        inside the measured window, after a floor of active ones */
-    if (!ramp.p99_us && !ramp_up_set && ramp_start_set) {
-        fprintf(stderr, "Error: --ramp needs --ramp-p99 or --ramp-up\n");
-        return 1;
-    }
-    if (!ramp.p99_us && ramp_step_set) {
-        fprintf(stderr, "Error: --ramp-step needs --ramp-p99\n");
+    if (!ramp.on && !ramp_up_set && ramp_start_set) {
+        fprintf(stderr, "Error: --ramp needs --ramp-step, --ramp-p99 or --ramp-up\n");
         return 1;
     }
     if (ramp_up_set) {
-        if (ramp.p99_us || tui_mode || ws_mode) {
+        if (ramp.on || tui_mode || ws_mode) {
             fprintf(stderr, "Error: --ramp-up cannot be combined with %s\n",
-                    ramp.p99_us ? "--ramp-p99" : tui_mode ? "--tui" : "--ws");
+                    ramp.on ? ramp_flag : tui_mode ? "--tui" : "--ws");
             return 1;
         }
         if (ramp_up_sec < 1) {
@@ -1010,22 +1019,19 @@ int main(int argc, char **argv)
     const int timeline_on = idle_set || ramp_up_set;
     const int floor_conns = ramp_up_set ? ramp.start : num_active;
 
-    /* --ramp-p99: -c is the ceiling and -d each step's window */
-    if (ramp.p99_us) {
+    /* the step ramp: -c is the ceiling and -d each step's window. With --rate, every
+       connection keeps the pace -c and --rate give it - one request every c/rate - so
+       a step of n connections offers n/c of the rate, and the slots are laid out so
+       that the connections of any step spread evenly over the interval (worker.c,
+       conn_start_requests). --tui's progress bar counts down one fixed duration. */
+    if (ramp.on) {
         if (ramp.p99_us >= TIER2_MAX_US) {
             fprintf(stderr, "Error: --ramp-p99 must be under %ds, the top of the "
                             "latency histogram\n", TIER2_MAX_US / 1000000);
             return 1;
         }
-        /* --rate lays every connection's send slot out for the whole fleet,
-           so a fleet part of the way up would send in bursts; --tui's
-           progress bar counts down one fixed duration */
-        if (rate > 0) {
-            fprintf(stderr, "Error: --ramp-p99 cannot be combined with --rate\n");
-            return 1;
-        }
         if (tui_mode) {
-            fprintf(stderr, "Error: --ramp-p99 cannot be combined with --tui\n");
+            fprintf(stderr, "Error: %s cannot be combined with --tui\n", ramp_flag);
             return 1;
         }
         if (!ramp_start_set)
@@ -1046,6 +1052,7 @@ int main(int argc, char **argv)
         ramp.settle_sec      = settle_sec;
         ramp.warmup_max_sec  = warmup_max_sec;
         ramp.expected_status = expected_status;
+        ramp.reconnect_quota = requests_per_conn > 0;
     }
 
     if (pipeline_depth > PIPELINE_DEPTH_MAX)
@@ -1261,7 +1268,7 @@ int main(int argc, char **argv)
         if (tls)
             printf("  TLS:       1.3 via kernel TLS (certificate not verified)\n");
         printf("  Threads:   %d\n", num_threads);
-        printf("  Conns:     %s%d (%.0f/thread)\n", ramp.p99_us ? "up to " : "",
+        printf("  Conns:     %s%d (%.0f/thread)\n", ramp.on ? "up to " : "",
                num_connections, (double)num_connections / num_threads);
         printf("  Pipeline:  %d\n", pipeline_depth);
         if (requests_per_conn > 0)
@@ -1271,7 +1278,7 @@ int main(int argc, char **argv)
         if (num_templates > 1)
             printf("  Templates: %d\n", num_templates);
         printf("  Expected:  %d\n", expected_status);
-        printf("  Duration:  %ds%s\n", duration_sec, ramp.p99_us ? " per step" : "");
+        printf("  Duration:  %ds%s\n", duration_sec, ramp.on ? " per step" : "");
         if (addr_span > 1) {
             char first[INET_ADDRSTRLEN], last[INET_ADDRSTRLEN];
             inet_ntop(AF_INET, &addrs[0].sin_addr, first, sizeof(first));
@@ -1286,7 +1293,7 @@ int main(int argc, char **argv)
                    rate, interval_ns / 1e9);
         if (timeline_on)
             timeline_print_plan(&tl);
-        if (ramp.p99_us)
+        if (ramp.on)
             ramp_print_plan(ramp.start, ramp.factor, ramp.increment, ramp.p99_us);
         printf("\n");
     }
@@ -1344,6 +1351,7 @@ int main(int argc, char **argv)
         ctxs[i].connect_limit     = connect_limit;
         const int active = ramp_share(num_active, num_threads, i);
         ctxs[i].ramp_p99_us       = ramp.p99_us;
+        ctxs[i].ramp_on           = ramp.on;
         ctxs[i].num_active        = active;
         ctxs[i].active_offset     = active_offset;
         ctxs[i].total_active      = num_active;
@@ -1353,14 +1361,15 @@ int main(int argc, char **argv)
         ctxs[i].ramp_frac         = (i + 0.5) / num_threads;
         ctxs[i].slot_ns           = slot_ns;
         ctxs[i].slot_base_ns      = epoch_ns + (uint64_t)(slot_ns * (i / (double)num_threads));
-        ctxs[i].conn_target       = ramp.p99_us ? ramp_share(ramp.start, num_threads, i)
+        ctxs[i].spread_slots      = ramp.on && interval_ns > 0;
+        ctxs[i].conn_target       = ramp.on ? ramp_share(ramp.start, num_threads, i)
                                                 : ctxs[i].ramp_floor;
         active_offset += active;
         conn_offset += ctxs[i].num_conns;
         pthread_create(&threads[i], NULL, worker_thread, &ctxs[i]);
     }
 
-    /* What the results describe: the window, or with --ramp-p99 one step's
+    /* What the results describe: the window, or with the step ramp one step's
        window, and how many connections it had */
     worker_stats_t total = {0};
     if (per_tpl_latency && num_templates > 1) {
@@ -1372,7 +1381,7 @@ int main(int argc, char **argv)
     uint64_t *rps_history = NULL;
     ramp_result_t ramp_res = {0};
 
-    if (ramp.p99_us) {
+    if (ramp.on) {
         /* Each window's merged stats land in total or alt, in turns */
         worker_stats_t *alt = calloc(1, sizeof(*alt));
         if (alt && total.tpl_latency) {
@@ -1615,7 +1624,7 @@ report:
         stats_print_json(&total, elapsed, num_templates, ws_mode,
                          target, report_conns, num_threads,
                          pipeline_depth, duration_sec, rate,
-                         ramp.p99_us ? &ramp_res : NULL,
+                         ramp.on ? &ramp_res : NULL,
                          timeline_on ? &tl : NULL);
     } else if (tui_mode) {
         tui_print_results(&total, elapsed, num_templates, expected_status,
@@ -1625,7 +1634,7 @@ report:
     } else {
         stats_print(&total, elapsed, num_templates, ws_mode);
         if (rate > 0) stats_print_rate(&total, elapsed, rate, num_active);
-        if (ramp.p99_us) ramp_print_result(&ramp_res);
+        if (ramp.on) ramp_print_result(&ramp_res);
         if (timeline_on) timeline_print_result(&tl);
     }
 
@@ -1640,7 +1649,7 @@ report:
         exit_code = 1;
     }
     /* --ramp-p99: no step kept p99 within the threshold */
-    if (ramp.p99_us && ramp_res.best < 0)
+    if (ramp.on && ramp_res.best < 0)
         exit_code = 1;
 
     free(ramp_res.steps);

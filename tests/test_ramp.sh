@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 #
-# --ramp-p99: grow the fleet a step at a time until p99 goes over a threshold.
+# The step ramp: grow the fleet a step at a time until a step fails - on its
+# connections or responses, and with --ramp-p99 on its p99 too.
 # ramp_server.py --service-ms answers one request at a time, so N connections
 # wait about N * S each and the ramp has a known place to stop.
 #
@@ -18,11 +19,20 @@
 #                  so, and the exit code is 1
 #   ctrl-c         before the first step is measured: nothing to report, 130;
 #                  after one passed: its results, stopped "interrupted"
-#   arg errors     --ramp needs --ramp-p99 or --ramp-up, --ramp-step needs
-#                  --ramp-p99, which needs a unit,
-#                  stays under 5s, and refuses --rate and --tui; --ramp sits
-#                  between -t and -c; --ramp-step takes x<factor> or +<n>
-#   no ramp        without --ramp-p99 the output carries no ramp lines
+#   steps          --ramp-step without --ramp-p99: no threshold, every step up
+#                  to -c passes against a server that answers them all
+#   holds          a server that holds at most 5 connections: the step that
+#                  goes past it fails on its connections, and max is the last
+#                  step it held
+#   paced          --rate with the step ramp: every connection keeps one request
+#                  a second (-c 64, --rate 64), so each step's rate is its
+#                  connection count
+#   arg errors     --ramp needs --ramp-step, --ramp-p99 or --ramp-up; --ramp-p99
+#                  needs a unit and stays under 5s; the step ramp refuses --tui
+#                  and --ramp-up; --ramp sits between -t and -c; --ramp-step
+#                  takes x<factor> or +<n>
+#   no ramp        without --ramp-step or --ramp-p99 the output carries no
+#                  ramp lines
 #
 # Run: make test-integration (or run this script directly)
 
@@ -184,6 +194,50 @@ if [[ -n "${SERIAL_PORT:-}" ]]; then
     fi
 fi
 
+# ── steps: the step ramp without a threshold ──
+IFS=$'\t' read -r rc conns max stopped steps _ passes _ setup _ <<<"$(run_ramp \
+    "http://127.0.0.1:$FAST_PORT/" -t 2 -c 8 -d 1s --ramp 2 --ramp-step +2)"
+if [[ "$rc" == 0 && "$max" == 8 && "$conns" == 8 && "$stopped" == ceiling &&
+      "$steps" == "2,4,6,8" && "$passes" == "true,true,true,true" && "$setup" == "$steps" ]]; then
+    pass "steps" "steps=$steps"
+else
+    fail "steps" "rc=$rc conns=$conns max=$max stopped=$stopped steps=$steps pass=$passes set_up=$setup"
+fi
+
+# ── holds: a server that keeps at most 5 connections ──
+if start_server full --close-over 5; then
+    IFS=$'\t' read -r rc _ max stopped steps _ passes _ _ _ <<<"$(run_ramp \
+        "http://127.0.0.1:$PORT/" -t 1 -c 16 -d 1s --ramp 2 --ramp-step +2 --warmup-max 2s)"
+    if [[ "$rc" == 0 && "$max" == 4 && "$stopped" != ceiling && "$stopped" != "-" &&
+          "$steps" == "2,4,6"* && "$passes" == "true,true,false"* ]]; then
+        pass "holds" "steps=$steps max=$max stopped=$stopped"
+    else
+        fail "holds" "rc=$rc max=$max stopped=$stopped steps=$steps pass=$passes"
+    fi
+else
+    fail "holds" "ramp_server.py never started"
+fi
+
+# ── paced: --rate with the step ramp, one request a second per connection ──
+HOME="$TMP" "$GCANNON" "http://127.0.0.1:$FAST_PORT/" -t 2 -c 64 -d 2s --ramp 16 --ramp-step +16 \
+    --rate 64 --json 2>/dev/null >"$TMP/paced.json"
+rc=$?
+got="$(python3 -c '
+import json, sys
+try:
+    r = json.load(open(sys.argv[1]))["ramp"]
+except (ValueError, KeyError):
+    print("-"); sys.exit()
+ratio = [s["rps"] / s["connections"] for s in r["steps"]]
+ok = all(0.75 < x < 1.25 for x in ratio) and [s["connections"] for s in r["steps"]] == [16, 32, 48, 64]
+print("%s %s %s %s" % ("ok" if ok else "off", r["stopped"], r["max_connections"],
+                       ",".join("%.2f" % x for x in ratio)))' "$TMP/paced.json")"
+if (( rc == 0 )) && [[ "$got" == "ok ceiling 64 "* ]]; then
+    pass "paced" "req/s per connection by step: ${got##* }"
+else
+    fail "paced" "rc=$rc got=$got"
+fi
+
 # ── ctrl-c ──
 interrupt() {   # $1: seconds before SIGINT; then gcannon's arguments
     local after="$1"; shift
@@ -227,12 +281,13 @@ check_err() {
     fi
 }
 U="http://127.0.0.1:1/"
-check_err "ramp alone"          "needs --ramp-p99 or --ramp-up"   "$U" -c 8 -t 1 -d 1s --ramp 2
-check_err "ramp-step alone"     "needs --ramp-p99"   "$U" -c 8 -t 1 -d 1s --ramp-step x2
+check_err "ramp alone"          "needs --ramp-step, --ramp-p99 or --ramp-up"   "$U" -c 8 -t 1 -d 1s --ramp 2
+check_err "ramp-step with up"   "ramp-up cannot be combined with --ramp-step" \
+                                "$U" -c 8 -t 1 -d 2s --ramp 2 --ramp-step +2 --ramp-up 1s
+check_err "ramp-step with tui"  "with --tui"        "$U" -c 8 -t 1 -d 1s --ramp-step +2 --tui
 check_err "p99 with no unit"    "with its unit"     "$U" -c 8 -t 1 -d 1s --ramp-p99 5
 check_err "p99 of 0"            "with its unit"     "$U" -c 8 -t 1 -d 1s --ramp-p99 0ms
 check_err "p99 of 5s"           "under 5s"          "$U" -c 8 -t 1 -d 1s --ramp-p99 5s
-check_err "p99 with --rate"     "with --rate"       "$U" -c 8 -t 1 -d 1s --ramp-p99 5ms --rate 100
 check_err "p99 with --tui"      "with --tui"        "$U" -c 8 -t 1 -d 1s --ramp-p99 5ms --tui
 check_err "ramp below -t"       "at least -t"       "$U" -c 8 -t 2 -d 1s --ramp-p99 5ms --ramp 1
 check_err "ramp above -c"       "above -c"          "$U" -c 8 -t 1 -d 1s --ramp-p99 5ms --ramp 9
@@ -240,7 +295,7 @@ check_err "ramp-step x1"        "ramp-step takes"   "$U" -c 8 -t 1 -d 1s --ramp-
 check_err "ramp-step +0"        "ramp-step takes"   "$U" -c 8 -t 1 -d 1s --ramp-p99 5ms --ramp-step +0
 check_err "ramp-step 2"         "ramp-step takes"   "$U" -c 8 -t 1 -d 1s --ramp-p99 5ms --ramp-step 2
 
-# ── no ramp: nothing changes without --ramp-p99 ──
+# ── no ramp: nothing changes without --ramp-step or --ramp-p99 ──
 out="$(HOME="$TMP" "$GCANNON" "http://127.0.0.1:$FAST_PORT/" -c 8 -t 1 -d 1s 2>&1)"
 json="$(HOME="$TMP" "$GCANNON" "http://127.0.0.1:$FAST_PORT/" -c 8 -t 1 -d 1s --json 2>/dev/null)"
 if grep -qE '^  Ramp:|per step' <<<"$out"; then

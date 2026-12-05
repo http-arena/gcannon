@@ -128,12 +128,13 @@ typedef struct timeline {
     timeline_phase_t  ramp, hold;    /* while the connections open, and after */
 } timeline_t;
 
-/* --ramp-p99: how a step's window went. A step passes on RAMP_OK; anything
+/* The step ramp (--ramp-step, --ramp-p99): how a step's window went. A step passes on RAMP_OK; anything
    else fails it, checked in this order. The last two only end the ramp. */
 typedef enum {
     RAMP_OK = 0,
     RAMP_SOCKETS,       /* connections that could not get a socket */
     RAMP_SETUP,         /* connections not set up within --warmup-max */
+    RAMP_DROPPED,       /* connections the server closed (not counted with -r) */
     RAMP_RESPONSES,     /* no responses at all */
     RAMP_SILENT,        /* connections with no response all window */
     RAMP_STATUS,        /* responses with an unexpected status */
@@ -157,6 +158,7 @@ typedef struct ramp_step {
     uint64_t       silent;        /* see conns_silent */
     uint64_t       errors;        /* connect + read errors + refused upgrades */
     uint64_t       unexpected;    /* responses outside the expected status class */
+    uint64_t       dropped;       /* connections the server closed, so reopened */
 } ramp_step_t;
 
 typedef struct ramp_result {
