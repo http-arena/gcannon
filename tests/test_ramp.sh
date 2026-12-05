@@ -8,7 +8,8 @@
 #                  pass, 8 fails, is measured again, and the ramp stops; the
 #                  results are the 4-connection step's
 #   ceiling        every step passes up to -c, in +2 steps over two threads,
-#                  each with all of its connections up
+#                  each with all of its connections up; the last step, at -c,
+#                  is measured twice (the default --ramp-tries 2)
 #   status         503s from 8 connections fail the step even with p99 low
 #   silent         connections the server never answers fail the step, though
 #                  the ones it does answer keep p99 far under the threshold
@@ -31,10 +32,16 @@
 #                  connection: 8, 16 and 32 connections pass, 64 offers 640
 #                  req/s, falls behind and fails on p99, and max is 32; the
 #                  results' rate is the 32-connection step's share, 320 req/s
-#   arg errors     --ramp needs --ramp-p99 or --ramp-up, --ramp-step needs
-#                  --ramp-p99, which needs a unit, stays under 5s, and refuses
-#                  --tui; --ramp sits between -t and -c; --ramp-step takes
-#                  x<factor> or +<n>
+#   tries 3        --ramp-tries 3 on the knee: 8 fails three times before the
+#                  ramp stops, and the results are still the 4-connection step's
+#   best of 3      --ramp-tries 3 at the ceiling: -c is measured three times and
+#                  the results are its window with the lowest p99, which
+#                  ramp.best names
+#   tries 1        --ramp-tries 1: a failing step is not measured again
+#   arg errors     --ramp needs --ramp-p99 or --ramp-up, --ramp-step and
+#                  --ramp-tries need --ramp-p99, which needs a unit, stays under
+#                  5s, and refuses --tui; --ramp sits between -t and -c;
+#                  --ramp-step takes x<factor> or +<n>; --ramp-tries 1 to 10
 #   no ramp        without --ramp-p99 the output carries no ramp lines
 #
 # Run: make test-integration (or run this script directly)
@@ -138,7 +145,7 @@ IFS=$'\t' read -r rc conns max stopped steps _ passes _ setup active <<<"$(run_r
     "http://127.0.0.1:$FAST_PORT/" -t 2 -c 8 -d 1s --ramp 2 --ramp-step +2 --ramp-p99 1s \
     --connect-limit 1)"
 if [[ "$rc" == 0 && "$max" == 8 && "$conns" == 8 && "$stopped" == ceiling &&
-      "$steps" == "2,4,6,8" && "$passes" == "true,true,true,true" &&
+      "$steps" == "2,4,6,8,8" && "$passes" == "true,true,true,true,true" &&
       "$setup" == "$steps" && "$active" == "$steps" ]]; then
     pass "ceiling" "steps=$steps active=$active"
 else
@@ -202,8 +209,8 @@ IFS=$'\t' read -r rc conns max stopped steps _ passes _ setup _ <<<"$(run_ramp \
     "http://127.0.0.1:$FAST_PORT/" -t 2 -c 8 -d 1s --ramp 2 --ramp-step +2 --ramp-p99 1s)"
 edges="$(HOME="$TMP" "$GCANNON" "http://127.0.0.1:$FAST_PORT/" -t 2 -c 8 -d 1s --ramp 2 --ramp-step +2 \
     --ramp-p99 1s --json 2>&1 >/dev/null | grep -cE '^gcannon: step [0-9]+ window (open, [0-9]+ connections|closed)$')"
-if [[ "$rc" == 0 && "$max" == 8 && "$conns" == 8 && "$stopped" == ceiling && "$edges" == 8 &&
-      "$steps" == "2,4,6,8" && "$passes" == "true,true,true,true" && "$setup" == "$steps" ]]; then
+if [[ "$rc" == 0 && "$max" == 8 && "$conns" == 8 && "$stopped" == ceiling && "$edges" == 10 &&
+      "$steps" == "2,4,6,8,8" && "$passes" == "true,true,true,true,true" && "$setup" == "$steps" ]]; then
     pass "steps" "steps=$steps"
 else
     fail "steps" "rc=$rc conns=$conns max=$max stopped=$stopped steps=$steps pass=$passes set_up=$setup edges=$edges"
@@ -234,7 +241,7 @@ try:
 except (ValueError, KeyError):
     print("-"); sys.exit()
 ratio = [s["rps"] / s["connections"] for s in r["steps"]]
-ok = all(0.75 < x < 1.25 for x in ratio) and [s["connections"] for s in r["steps"]] == [16, 32, 48, 64]
+ok = all(0.75 < x < 1.25 for x in ratio) and [s["connections"] for s in r["steps"]] == [16, 32, 48, 64, 64]
 print("%s %s %s %s" % ("ok" if ok else "off", r["stopped"], r["max_connections"],
                        ",".join("%.2f" % x for x in ratio)))' "$TMP/paced.json")"
 if (( rc == 0 )) && [[ "$got" == "ok ceiling 64 "* ]]; then
@@ -264,6 +271,51 @@ print("%s %.2f" % (r["target"], r["ratio"]))' "$TMP/run.json")"
     fi
 else
     fail "paced knee" "the 2 ms server never started"
+fi
+
+# ── tries 3: the knee gets three windows at 8 before the ramp stops ──
+if [[ -n "${SERIAL_PORT:-}" ]]; then
+    IFS=$'\t' read -r rc conns max stopped steps retries passes _ _ _ <<<"$(run_ramp \
+        "http://127.0.0.1:$SERIAL_PORT/" -t 1 -c 32 -d 1s --ramp 1 --ramp-p99 12ms --ramp-tries 3)"
+    if [[ "$rc" == 0 && "$max" == 4 && "$conns" == 4 && "$stopped" == p99 &&
+          "$steps" == "1,2,4,8,8,8" && "$retries" == "false,false,false,false,true,true" &&
+          "$passes" == "true,true,true,false,false,false" ]]; then
+        pass "tries 3" "steps=$steps"
+    else
+        fail "tries 3" "rc=$rc conns=$conns max=$max stopped=$stopped steps=$steps retry=$retries pass=$passes"
+    fi
+fi
+
+# ── best of 3: -c takes all three windows, and the results are its lowest p99 ──
+IFS=$'\t' read -r rc conns max stopped steps _ passes _ _ _ <<<"$(run_ramp \
+    "http://127.0.0.1:$FAST_PORT/" -t 2 -c 8 -d 1s --ramp 2 --ramp-step +2 --ramp-p99 1s --ramp-tries 3)"
+best="$(python3 -c '
+import json, sys
+try:
+    d = json.load(open(sys.argv[1])); r = d["ramp"]
+except (ValueError, KeyError):
+    print("-"); sys.exit()
+last = [i for i, s in enumerate(r["steps"]) if s["connections"] == 8]
+low = min(last, key=lambda i: r["steps"][i]["latency_us"]["p99"])
+p99 = r["steps"][r["best"]]["latency_us"]["p99"]
+ok = r["best"] in last and p99 == r["steps"][low]["latency_us"]["p99"] and d["latency_us"]["p99"] == p99
+print("%s %d" % ("ok" if ok else "off", r["best"]))' "$TMP/run.json")"
+if [[ "$rc" == 0 && "$max" == 8 && "$stopped" == ceiling && "$steps" == "2,4,6,8,8,8" &&
+      "$passes" == "true,true,true,true,true,true" && "$best" == "ok "* ]]; then
+    pass "best of 3" "steps=$steps best=${best#ok }"
+else
+    fail "best of 3" "rc=$rc max=$max stopped=$stopped steps=$steps pass=$passes best=$best"
+fi
+
+# ── tries 1: a failing step is not measured again ──
+if [[ -n "${SERIAL_PORT:-}" ]]; then
+    IFS=$'\t' read -r rc _ max stopped steps _ _ _ _ _ <<<"$(run_ramp \
+        "http://127.0.0.1:$SERIAL_PORT/" -t 1 -c 32 -d 1s --ramp 1 --ramp-p99 12ms --ramp-tries 1)"
+    if [[ "$rc" == 0 && "$max" == 4 && "$stopped" == p99 && "$steps" == "1,2,4,8" ]]; then
+        pass "tries 1" "steps=$steps"
+    else
+        fail "tries 1" "rc=$rc max=$max stopped=$stopped steps=$steps"
+    fi
 fi
 
 # ── ctrl-c ──
@@ -311,6 +363,10 @@ check_err() {
 U="http://127.0.0.1:1/"
 check_err "ramp alone"          "needs --ramp-p99 or --ramp-up"   "$U" -c 8 -t 1 -d 1s --ramp 2
 check_err "ramp-step alone"     "needs --ramp-p99"   "$U" -c 8 -t 1 -d 1s --ramp-step x2
+check_err "ramp-tries alone"    "ramp-tries needs --ramp-p99"   "$U" -c 8 -t 1 -d 1s --ramp-tries 3
+check_err "ramp-tries 0"        "from 1 to 10 (got '0')"        "$U" -c 8 -t 1 -d 1s --ramp-p99 5ms --ramp-tries 0
+check_err "ramp-tries 11"       "from 1 to 10 (got '11')"       "$U" -c 8 -t 1 -d 1s --ramp-p99 5ms --ramp-tries 11
+check_err "ramp-tries x"        "from 1 to 10 (got 'x')"        "$U" -c 8 -t 1 -d 1s --ramp-p99 5ms --ramp-tries x
 check_err "p99 with no unit"    "with its unit"     "$U" -c 8 -t 1 -d 1s --ramp-p99 5
 check_err "p99 of 0"            "with its unit"     "$U" -c 8 -t 1 -d 1s --ramp-p99 0ms
 check_err "p99 of 5s"           "under 5s"          "$U" -c 8 -t 1 -d 1s --ramp-p99 5s

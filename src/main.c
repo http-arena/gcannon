@@ -400,6 +400,8 @@ typedef struct ramp_plan {
     int      warmup_max_sec;  /* --warmup-max, for each step's new connections */
     int      expected_status; /* -s */
     int      reconnect_quota; /* -r: reconnects are gcannon's own, not drops */
+    int      tries;           /* --ramp-tries: the windows a failing step may take,
+                                 and the last step, at -c, always takes */
 } ramp_plan_t;
 
 /* "5ms", "500us", "1.5s" -> microseconds. The unit is required: a bare number
@@ -511,10 +513,14 @@ static ramp_step_t ramp_evaluate(const worker_stats_t *s, const ramp_plan_t *p,
  * and works out p99 from them, once per window. Connections stay open from
  * one step to the next, so a step only opens the difference.
  *
- * A failing step is measured once more, straight away, before the ramp stops:
- * p99 isn't strictly monotonic in the connection count, and one noisy window
- * shouldn't end the ramp. Not when connections lost their sockets, though,
- * which they never get back.
+ * A failing step is measured again, straight away, up to --ramp-tries windows
+ * in all (2 by default), and passes if one of them does: p99 isn't strictly
+ * monotonic in the connection count, a server that has just taken a step's
+ * connections (a runtime with a garbage collector, say) may still be settling,
+ * and one noisy window shouldn't end the ramp. Not when connections lost their
+ * sockets, though, which they never get back. The last step, at -c, always
+ * takes every window, and the results are the best of them, so they never
+ * rest on one window either.
  *
  * a and b take turns holding a window's merged stats. Returns the one holding
  * the last step that passed, or else the last window measured; NULL if Ctrl-C
@@ -537,9 +543,15 @@ static worker_stats_t *run_ramp(thread_ctx_t *ctxs, const int num_threads,
                 ctxs[i].worker.conn_target_next = ramp_share(n, num_threads, i);
             ctl_all(ctxs, num_threads, CTL_GROW);
         }
-        for (int retry = 0; ; retry++) {
+        /* A step takes up to p->tries windows: a failing one is measured again,
+           and the last step takes them all. The results are the best passing
+           window (lowest p99) of the last step that passed. */
+        const int last = n >= p->ceiling;
+        int passed = 0;
+        ramp_verdict_t failed = RAMP_OK;
+        for (int w = 0; w < p->tries; w++) {
             const int settled = wait_settled(ctxs, num_threads, n, p->warmup_max_sec);
-            if (!retry && p->settle_sec > 0)
+            if (!w && p->settle_sec > 0)
                 sleep_running(p->settle_sec * 1000L);
             if (!g_running) goto out;
 
@@ -577,23 +589,33 @@ static worker_stats_t *run_ramp(thread_ctx_t *ctxs, const int num_threads,
                 }
                 res->steps = grown;
             }
-            const ramp_step_t st = ramp_evaluate(cur, p, n, settled, retry, elapsed);
+            const ramp_step_t st = ramp_evaluate(cur, p, n, settled, w > 0, elapsed);
             res->steps[res->num_steps++] = st;
 
-            const int again = st.verdict != RAMP_OK && !retry && st.verdict != RAMP_SOCKETS;
+            const int ok = st.verdict == RAMP_OK;
+            /* Another window: one that failed has tries left (lost sockets never
+               come back), and the last step takes every one */
+            const int again = w + 1 < p->tries && (ok ? last : st.verdict != RAMP_SOCKETS);
             ramp_print_step(out, &st, p->p99_us, again);
-            if (st.verdict == RAMP_OK) {
-                res->best = res->num_steps - 1;
-                best = cur;
-                cur = cur == a ? b : a;
-                break;
+            if (ok) {
+                /* The step's best window so far: its first to pass, or a lower p99.
+                   best keeps it; cur moves to the other buffer */
+                if (!passed || st.p99_us < res->steps[res->best].p99_us) {
+                    res->best = res->num_steps - 1;
+                    best = cur;
+                    cur = cur == a ? b : a;
+                }
+                passed = 1;
+            } else {
+                failed = st.verdict;
             }
-            if (!again) {
-                res->stop = st.verdict;
-                goto out;
-            }
+            if (!again) break;
         }
-        if (n >= p->ceiling) {
+        if (!passed) {
+            res->stop = failed;
+            goto out;
+        }
+        if (last) {
             res->stop = RAMP_CEILING;
             goto out;
         }
@@ -775,8 +797,8 @@ int main(int argc, char **argv)
                                  (for https, through the handshake) */
     int warmup_max_sec = WARMUP_MAX_MS / 1000;
     int settle_sec = 0;
-    ramp_plan_t ramp = { .factor = 2.0 };   /* --ramp-p99; x2 unless --ramp-step */
-    int ramp_start_set = 0, ramp_step_set = 0;
+    ramp_plan_t ramp = { .factor = 2.0, .tries = 2 };   /* --ramp-p99; x2 unless --ramp-step */
+    int ramp_start_set = 0, ramp_step_set = 0, ramp_tries_set = 0;
     int ramp_up_sec = 0, ramp_up_set = 0;   /* --ramp-up */
     int idle_count = -1;                    /* --idle: a count... */
     double idle_pct = 0;                    /* ...or a share of -c */
@@ -860,6 +882,17 @@ int main(int argc, char **argv)
                 return 1;
             }
             ramp_step_set = 1;
+        } else if (strcmp(argv[i], "--ramp-tries") == 0 && i + 1 < argc) {
+            char *end;
+            errno = 0;
+            const long v = strtol(argv[++i], &end, 10);
+            if (end == argv[i] || *end != '\0' || errno || v < 1 || v > 10) {
+                fprintf(stderr, "Error: --ramp-tries takes a number of windows from 1 to 10 "
+                                "(got '%s')\n", argv[i]);
+                return 1;
+            }
+            ramp.tries = (int)v;
+            ramp_tries_set = 1;
         } else if (strcmp(argv[i], "--version") == 0) {
             printf("gcannon %s\n", GCANNON_VERSION);
             return 0;
@@ -875,7 +908,7 @@ int main(int argc, char **argv)
                             "[--recv-buf <bytes>] [--cqe-latency] [--rate <req/s>] "
                             "[--addr-span <n>] [--connect-limit <n>] "
                             "[--warmup-max <duration>] [--settle <duration>] "
-                            "[--ramp-p99 <latency> [--ramp <conns>] [--ramp-step x2|+<n>]] "
+                            "[--ramp-p99 <latency> [--ramp <conns>] [--ramp-step x2|+<n>] [--ramp-tries <n>]] "
                             "[--idle <conns>|<n>%%] [--ramp <conns> --ramp-up <duration>] "
                             "[--version]\n");
             return 1;
@@ -981,6 +1014,10 @@ int main(int argc, char **argv)
     }
     if (!ramp.p99_us && ramp_step_set) {
         fprintf(stderr, "Error: --ramp-step needs --ramp-p99\n");
+        return 1;
+    }
+    if (!ramp.p99_us && ramp_tries_set) {
+        fprintf(stderr, "Error: --ramp-tries needs --ramp-p99\n");
         return 1;
     }
     if (ramp_up_set) {

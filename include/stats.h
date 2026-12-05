@@ -165,7 +165,8 @@ typedef struct ramp_result {
     uint64_t       p99_max_us;    /* the threshold */
     ramp_step_t   *steps;         /* every window measured, in order */
     int            num_steps;
-    int            best;          /* the last step that passed, -1 if none did */
+    int            best;          /* the best window (lowest p99) of the last step
+                                     that passed, -1 if none did */
     ramp_verdict_t stop;          /* why the ramp ended */
 } ramp_result_t;
 
