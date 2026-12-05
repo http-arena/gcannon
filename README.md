@@ -62,6 +62,7 @@ gcannon http://localhost:8080 --raw get.raw,post.raw -c 256 -t 4 -d 5s
 | `--ramp-p99` | | Grow the connections a step at a time until p99 goes over this latency (`5ms`, `500us`, `1.5s`); `-c` is the ceiling, `-d` each step's window. See [Ramp to a p99 threshold](#ramp-to-a-p99-threshold---ramp-p99) |
 | `--ramp` | `-t` | The first step's connection count (with `--ramp-p99`), or the active connections opened before the ramp (with `--ramp-up`) |
 | `--ramp-step` | `x2` | How the steps grow: `x<factor>` multiplies, `+<n>` adds (with `--ramp-p99`) |
+| `--ramp-tries` | 2 | The windows a step may take, 1 to 10 (with `--ramp-p99`): one that fails is measured again until it passes or runs out, and the last step, at `-c`, takes them all. The results are the best passing window |
 | `--idle` | | Part of `-c` (a count, or a share like `90%`) that opens, sends one request and is then left alone. See [Idle connections](#idle-connections-and-a-timed-ramp---idle---ramp-up) |
 | `--ramp-up` | | Open the connections beyond `--ramp` evenly over this long, inside the measured window (`2m`). Needs `--ramp` |
 | `--version` | | Print the version and exit |
@@ -218,10 +219,11 @@ gcannon http://127.0.0.1:8080/ -t 64 -c 1000000 -d 10s --ramp 1024 --ramp-step +
   - there were connect or read errors.
 
   The unanswered-request check is there because a closed loop sends nothing more on a connection that is waiting. A server that never answers some connections (a full accept queue, say) leaves no latency sample for them, while the ones it does answer keep p99 low.
-- **A failing step is measured once more**, straight away, before the ramp stops, so one noisy window doesn't end it early. This doesn't apply when connections lost their sockets, since they never get them back.
+- **A failing step is measured again**, straight away, up to `--ramp-tries` windows in all (2 by default), and passes if one of them does. One noisy window doesn't end the ramp, nor one taken while the server is still settling after the step's new connections (a runtime with a garbage collector, say). This doesn't apply when connections lost their sockets, since they never get them back.
+- **The last step, at `-c`, takes every window**, whether or not the first passes, so the results never rest on one window either: they are the best passing window (the lowest p99) of the last step that passed.
 - **Doubling brackets the answer.** The limit lies between the last step that passed and the one that failed. To narrow it, run again from the passing count with `+n` steps.
 
-The step table prints as the ramp goes (on stderr with `--json`), and stderr marks each window's edges, `gcannon: step 3 window open, 101024 connections` and `gcannon: step 3 window closed`, for a harness that reads the server's own counters (CPU, memory) over exactly the windows measured. Below it come the results of the last step that passed, or the last step if none did, and then a line that sums up. Here it runs against `tests/ramp_server.py --service-ms 2`, which answers one request at a time in 2 ms each, so p99 grows by about 2 ms per connection:
+The step table prints as the ramp goes (on stderr with `--json`), and stderr marks each window's edges, `gcannon: step 3 window open, 101024 connections` and `gcannon: step 3 window closed`, for a harness that reads the server's own counters (CPU, memory) over exactly the windows measured. Below it come the results, those of the best window of the last step that passed (or of the last window, if none did), and then a line that sums up. Here it runs against `tests/ramp_server.py --service-ms 2`, which answers one request at a time in 2 ms each, so p99 grows by about 2 ms per connection:
 
 ```
   Ramp:      from 1 connection, x2 per step, while p99 stays within 12.00ms
@@ -246,6 +248,7 @@ The step table prints as the ramp goes (on stderr with `--json`), and stderr mar
     "p99_max_us": 12000,
     "max_connections": 4,
     "stopped": "p99",
+    "best": 2,
     "steps": [
       {"connections": 1, "set_up": 1, "active": 1, "elapsed_sec": 1.000, "responses": 479, "rps": 479.00, "latency_us": {"p50": 2079, "p90": 2121, "p99": 2177, "p999": 2230, "samples": 479}, "errors": 0, "unexpected": 0, "silent": 0, "dead": 0, "dropped": 0, "retry": false, "pass": true},
       ...
@@ -254,7 +257,7 @@ The step table prints as the ramp goes (on stderr with `--json`), and stderr mar
   }
 ```
 
-`stopped` is the failing step's reason (`p99`, `errors`, `status`, `silent`, `responses`, `dropped`, `setup` or `sockets`), `ceiling`, or `interrupted` after Ctrl-C. `max_connections` is 0 when no step passed, and the exit code is then 1.
+`stopped` is the failing step's reason (`p99`, `errors`, `status`, `silent`, `responses`, `dropped`, `setup` or `sockets`), `ceiling`, or `interrupted` after Ctrl-C. `max_connections` is 0 when no step passed, and the exit code is then 1. `best` is the index in `steps` of the window the results describe, -1 when none passed.
 
 Without `--rate`, the answer is the concurrency at which p99 holds in a closed loop, where every connection always has a request in flight. A stall there delays only the requests already sent, so it weighs less in p99 than it would for an open stream of requests. With `--rate` the steps are such a stream, and the answer is how many connections the server holds at that pace. `--tui` can't be combined with `--ramp-p99`.
 

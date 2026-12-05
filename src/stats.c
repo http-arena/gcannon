@@ -494,6 +494,8 @@ void ramp_print_step(FILE *out, const ramp_step_t *st, const uint64_t p99_max_us
         char why[128];
         ramp_describe(why, sizeof(why), st, p99_max_us);
         fprintf(out, "   %s%s", why, again ? ", measuring again" : "");
+    } else if (again) {
+        fprintf(out, "   the last step, measuring again");
     }
     fprintf(out, "\n");
     fflush(out);
@@ -534,6 +536,7 @@ static void ramp_print_json(const ramp_result_t *r)
     printf("    \"max_connections\": %d,\n",
            r->best >= 0 ? r->steps[r->best].connections : 0);
     printf("    \"stopped\": \"%s\",\n", ramp_verdict_name(r->stop));
+    printf("    \"best\": %d,\n", r->best);
     printf("    \"steps\": [");
     for (int i = 0; i < r->num_steps; i++) {
         const ramp_step_t *st = &r->steps[i];
