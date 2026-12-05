@@ -849,7 +849,6 @@ void worker_init(worker_t *w,
                  const int connect_limit,
                  const int conn_target,
                  const uint64_t ramp_p99_us,
-                 const int ramp_on,
                  const int num_active,
                  const int active_offset,
                  const int total_active,
@@ -889,7 +888,6 @@ void worker_init(worker_t *w,
     w->conn_target       = conn_target > 0 && conn_target < num_active
                          ? conn_target : num_active;
     w->ramp_p99_us       = ramp_p99_us;
-    w->ramp_on           = ramp_on;
     w->templates         = templates;
     w->num_templates     = num_templates;
     w->pipeline_depth    = pipeline_depth;
@@ -918,7 +916,7 @@ void worker_init(worker_t *w,
         }
     }
 
-    if (ramp_on || w->timeline) {
+    if (ramp_p99_us || w->timeline) {
         /* What main reads at the end of each step (CTL_SNAPSHOT) */
         w->snap = calloc(1, sizeof(*w->snap));
         if (!w->snap) {

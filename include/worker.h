@@ -163,8 +163,7 @@ typedef struct worker {
        raises it a step at a time (CTL_GROW). num_conns otherwise. */
     int                       conn_target;
     int                       conn_target_next;  /* main's next target, for CTL_GROW */
-    uint64_t                  ramp_p99_us;       /* --ramp-p99's threshold, 0 = none */
-    int                       ramp_on;           /* the step ramp runs */
+    uint64_t                  ramp_p99_us;       /* the threshold, 0 = no ramp */
     worker_stats_t           *snap;              /* the stats as the last window closed */
     struct timespec           snap_at;           /* ...and when that was */
     struct timespec           window_start;      /* when the stats were last zeroed */
@@ -224,7 +223,7 @@ void worker_init(worker_t *w, int id,
                  int cqe_latency, int per_tpl_latency,
                  int tls, const char *tls_sni,
                  uint64_t interval_ns, uint64_t epoch_ns, int total_conns,
-                 int connect_limit, int conn_target, uint64_t ramp_p99_us, int ramp_on,
+                 int connect_limit, int conn_target, uint64_t ramp_p99_us,
                  int num_active, int active_offset, int total_active,
                  int ramp_floor, uint64_t ramp_up_ns, double ramp_frac,
                  uint64_t slot_ns, uint64_t slot_base_ns, int spread_slots,

@@ -207,7 +207,7 @@ check_err "floor above active" "not be above the 50 active connections"       "$
 check_err "ramp-up with p99" "cannot be combined with --ramp-p99"             "$U" -c 100 -t 2 -d 5s --ramp-up 2s --ramp 4 --ramp-p99 5ms
 check_err "ramp-up with tui" "cannot be combined with --tui"                  "$U" -c 100 -t 2 -d 5s --ramp-up 2s --ramp 4 --tui
 check_err "ramp-up with --ws" "cannot be combined with --ws"                  "$U" -c 100 -t 2 -d 5s --ramp-up 2s --ramp 4 --ws
-check_err "ramp-step with up" "--ramp-up cannot be combined with --ramp-step"  "$U" -c 100 -t 2 -d 5s --ramp-up 2s --ramp 4 --ramp-step x2
+check_err "ramp-step alone"  "--ramp-step needs --ramp-p99"                   "$U" -c 100 -t 2 -d 5s --ramp-up 2s --ramp 4 --ramp-step x2
 
 # ── nothing changes without them ──
 start_server plain

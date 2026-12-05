@@ -59,9 +59,9 @@ gcannon http://localhost:8080 --raw get.raw,post.raw -c 256 -t 4 -d 5s
 | `--connect-limit` | all at once | First connection attempts in flight per thread, over `https://` until the TLS handshake is done; each one that finishes starts the next |
 | `--warmup-max` | 10s | Longest the warmup waits for connections to settle before measuring anyway |
 | `--settle` | 0 | How long the load keeps running after every connection is up before the window opens |
-| `--ramp-step` | `x2` | Grow the connections a step at a time: `x<factor>` multiplies, `+<n>` adds; `-c` is the ceiling, `-d` each step's window. On its own it stops at the first step whose connections or responses fail. See [Ramp a step at a time](#ramp-a-step-at-a-time---ramp-step---ramp-p99) |
-| `--ramp-p99` | | The step ramp, also stopping at the first step whose p99 goes over this latency (`5ms`, `500us`, `1.5s`) |
-| `--ramp` | `-t` | The first step's connection count (with the step ramp), or the active connections opened before the ramp (with `--ramp-up`) |
+| `--ramp-p99` | | Grow the connections a step at a time until p99 goes over this latency (`5ms`, `500us`, `1.5s`); `-c` is the ceiling, `-d` each step's window. See [Ramp to a p99 threshold](#ramp-to-a-p99-threshold---ramp-p99) |
+| `--ramp` | `-t` | The first step's connection count (with `--ramp-p99`), or the active connections opened before the ramp (with `--ramp-up`) |
+| `--ramp-step` | `x2` | How the steps grow: `x<factor>` multiplies, `+<n>` adds (with `--ramp-p99`) |
 | `--idle` | | Part of `-c` (a count, or a share like `90%`) that opens, sends one request and is then left alone. See [Idle connections](#idle-connections-and-a-timed-ramp---idle---ramp-up) |
 | `--ramp-up` | | Open the connections beyond `--ramp` evenly over this long, inside the measured window (`2m`). Needs `--ramp` |
 | `--version` | | Print the version and exit |
@@ -189,7 +189,7 @@ A large fleet needs `--addr-span` (one source address holds ~64K connections to 
 
 When the window closes, every worker closes its own connections before gcannon exits, all workers at once, so the fleet is gone by the time gcannon returns (5 million held connections were otherwise left to the kernel, which closed them one at a time for minutes after exit). A run that follows straight away, or a server stopped right after, finds no half-closed fleet in the way. The teardown is not part of the window: `elapsed_sec` ends when the last worker stopped counting.
 
-### Ramp a step at a time (`--ramp-step`, `--ramp-p99`)
+### Ramp to a p99 threshold (`--ramp-p99`)
 
 ```bash
 # From 64 connections, doubled every step, until p99 goes over 5 ms or the
@@ -198,17 +198,17 @@ gcannon http://localhost:8080/ -t 8 -c 8192 -d 5s --ramp 64 --ramp-p99 5ms
 
 # How many connections a server holds: from 1024, 50K more every step, each
 # connection sending one request every 4 s (--rate is the rate at -c), until a
-# step's connections fail or the fleet reaches a million
+# step's connections fail, its p99 goes over 100 ms, or the fleet reaches a million
 gcannon http://127.0.0.1:8080/ -t 64 -c 1000000 -d 10s --ramp 1024 --ramp-step +50000 \
-    --rate 250000 --addr-span 32 --connect-limit 512 --warmup-max 60s
+    --ramp-p99 100ms --rate 250000 --addr-span 32 --connect-limit 512 --warmup-max 60s
 ```
 
-The step ramp finds how many connections a server takes. The fleet grows a step at a time and stays open in between. Each step opens its new connections, waits until they are up (like the warmup, within `--warmup-max`, then `--settle`), measures one `-d` window, and checks it. The ramp stops at the first step that fails, or at `-c`. `--ramp-step` alone checks the connections and the responses; `--ramp-p99` also holds p99 under a threshold.
+`--ramp-p99` finds how many connections a server takes before its p99 goes over a threshold. The fleet grows a step at a time and stays open in between. Each step opens its new connections, waits until they are up (like the warmup, within `--warmup-max`, then `--settle`), measures one `-d` window, and checks it. The ramp stops at the first step that fails, or at `-c`.
 
 - **Steps.** `--ramp <n>` is the first step's connection count (one per thread by default). `--ramp-step x2` (the default) multiplies it each step, `+256` adds to it. `-c` is the last step.
 - **With `--rate`, every connection keeps its pace.** `--rate` is the rate at `-c`: each connection sends one request every `-c / --rate` seconds, so a step of n connections offers n / c of the rate, and grows it as the fleet does. The connections a step has open are always the first ones, and their send slots are mirrored indices (0, 1/2, 1/4, 3/4 ...) of the interval, so any step's lie evenly over it rather than bunched at its start.
 - **p99 once per step, not per request.** Workers record latencies into their histograms as in any other run. As a window closes, each worker copies its stats out from its own thread, and main merges the copies and works out p99 from them. The per-request path doesn't change.
-- **What fails a step.** With `--ramp-p99`, its p99 is over the threshold; and in any step ramp:
+- **What fails a step.** Its p99 is over the threshold, or:
   - connections could not get a socket (`ulimit -n`);
   - not all of them were set up within `--warmup-max`;
   - the server closed connections, which gcannon then reopened (not counted with `-r`, where gcannon closes them itself): a server out of file descriptors or memory often accepts and closes what it can't keep;
@@ -254,9 +254,9 @@ The step table prints as the ramp goes (on stderr with `--json`), and stderr mar
   }
 ```
 
-`stopped` is the failing step's reason (`p99`, `errors`, `status`, `silent`, `responses`, `dropped`, `setup` or `sockets`), `ceiling`, or `interrupted` after Ctrl-C. `max_connections` is 0 when no step passed, and the exit code is then 1. `p99_max_us` is 0 without `--ramp-p99`, and the summary line then reads `held every connection up to ...`.
+`stopped` is the failing step's reason (`p99`, `errors`, `status`, `silent`, `responses`, `dropped`, `setup` or `sockets`), `ceiling`, or `interrupted` after Ctrl-C. `max_connections` is 0 when no step passed, and the exit code is then 1.
 
-Without `--rate` the answer is the concurrency at which the server keeps up in a closed loop. A stall there delays only the requests already sent, so it weighs less in p99 than it would for an open stream of requests, which is what `--rate` measures. `--tui` can't be combined with the step ramp.
+Without `--rate`, the answer is the concurrency at which p99 holds in a closed loop, where every connection always has a request in flight. A stall there delays only the requests already sent, so it weighs less in p99 than it would for an open stream of requests. With `--rate` the steps are such a stream, and the answer is how many connections the server holds at that pace. `--tui` can't be combined with `--ramp-p99`.
 
 ### Idle connections and a timed ramp (`--idle`, `--ramp-up`)
 
@@ -296,7 +296,7 @@ A server holds far more connections than it serves at once, and has to shed the 
 - **Ports.** Past half the ephemeral range (`net.ipv4.ip_local_port_range`, 28K ports on a default Linux), the kernel scans for a free port for each new connection to the same address, which costs a few hundred microseconds each and delays whatever else the thread is doing. Spread a large fleet with `--addr-span` so that no address has more than about 14K connections. `ulimit -n` has to cover `-c`.
 - `--json` adds `idle`, `ramp_up`, `phases` and `timeline`; the interval lines go to stderr.
 
-`--idle` can't be combined with `--ws`, `--tui` or the step ramp (`--ramp-step`, `--ramp-p99`), and `--ramp-up` can't with `--ws`, `--tui` or the step ramp.
+`--idle` can't be combined with `--ws`, `--tui` or `--ramp-p99`, and `--ramp-up` can't with `--ws`, `--tui` or `--ramp-p99`.
 
 ### HTTPS
 
@@ -473,7 +473,7 @@ gcannon http://localhost:8080/ -c 512 -t 8 -d 10s --json
 }
 ```
 
-In WebSocket mode, additional `ws_upgrades` and `ws_frames` fields are included. `--rate` adds a `rate` block, `--idle` an `idle` block, `--ramp-up` and `--idle` a `timeline`, and the step ramp a `ramp` block (see [Ramp a step at a time](#ramp-a-step-at-a-time---ramp-step---ramp-p99)). Pipe to `jq` for filtering:
+In WebSocket mode, additional `ws_upgrades` and `ws_frames` fields are included. `--rate` adds a `rate` block, `--idle` an `idle` block, `--ramp-up` and `--idle` a `timeline`, and `--ramp-p99` a `ramp` block (see [Ramp to a p99 threshold](#ramp-to-a-p99-threshold---ramp-p99)). Pipe to `jq` for filtering:
 
 ```bash
 gcannon http://localhost:8080/ -c 512 -t 8 -d 5s --json | jq '.rps'
@@ -495,10 +495,9 @@ Each worker thread runs an independent io_uring event loop with zero cross-threa
 main thread
   spawn N workers (warmup: >= 100ms and until every connection is set up;
                    reset stats, run for duration)
-  --ramp-step, --ramp-p99: per step, open the step's connections, warm up,
-              reset stats, run for duration, have each worker copy its stats
-              out, merge them and check the step (and p99); repeat until a
-              step fails or -c
+  --ramp-p99: per step, open the step's connections, warm up, reset stats,
+              run for duration, have each worker copy its stats out, merge
+              them and check p99; repeat until a step fails or -c
   --ramp-up, --idle: at each interval have the workers copy their stats out
               and zero them, and print a line; the workers open the rest of
               the connections over the ramp

@@ -467,12 +467,8 @@ void ramp_print_plan(const int start, const double factor, const int increment,
         snprintf(step, sizeof(step), "+%d", increment);
     else
         snprintf(step, sizeof(step), "x%g", factor);
-    if (p99_max_us)
-        printf("  Ramp:      from %d connection%s, %s per step, while p99 stays within %s\n",
-               start, plural((uint64_t)start), step, thr);
-    else
-        printf("  Ramp:      from %d connection%s, %s per step, while every connection is up "
-               "and answered\n", start, plural((uint64_t)start), step);
+    printf("  Ramp:      from %d connection%s, %s per step, while p99 stays within %s\n",
+           start, plural((uint64_t)start), step, thr);
 }
 
 void ramp_print_header(FILE *out)
@@ -508,10 +504,7 @@ void ramp_print_result(const ramp_result_t *r)
     char thr[32];
     format_latency(thr, sizeof(thr), r->p99_max_us);
 
-    if (r->p99_max_us)
-        printf("  Ramp:       held p99 within %s ", thr);
-    else
-        printf("  Ramp:       held every connection ");
+    printf("  Ramp:       held p99 within %s ", thr);
     if (r->best >= 0) {
         const ramp_step_t *b = &r->steps[r->best];
         char p99[32];

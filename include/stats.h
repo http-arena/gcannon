@@ -128,7 +128,7 @@ typedef struct timeline {
     timeline_phase_t  ramp, hold;    /* while the connections open, and after */
 } timeline_t;
 
-/* The step ramp (--ramp-step, --ramp-p99): how a step's window went. A step passes on RAMP_OK; anything
+/* --ramp-p99: how a step's window went. A step passes on RAMP_OK; anything
    else fails it, checked in this order. The last two only end the ramp. */
 typedef enum {
     RAMP_OK = 0,
