@@ -29,7 +29,8 @@
 #                  connection count
 #   paced knee     --rate against the 2 ms server (~460 req/s), 10 req/s per
 #                  connection: 8, 16 and 32 connections pass, 64 offers 640
-#                  req/s, falls behind and fails on p99, and max is 32
+#                  req/s, falls behind and fails on p99, and max is 32; the
+#                  results' rate is the 32-connection step's share, 320 req/s
 #   arg errors     --ramp needs --ramp-p99 or --ramp-up, --ramp-step needs
 #                  --ramp-p99, which needs a unit, stays under 5s, and refuses
 #                  --tui; --ramp sits between -t and -c; --ramp-step takes
@@ -246,11 +247,20 @@ fi
 if [[ -n "${SERIAL_PORT:-}" ]]; then
     IFS=$'\t' read -r rc conns max stopped steps _ passes p99s _ _ <<<"$(run_ramp \
         "http://127.0.0.1:$SERIAL_PORT/" -t 1 -c 64 -d 1s --ramp 8 --ramp-p99 50ms --rate 640)"
+    # the results are the 32-connection step's, so its rate is that step's share: 320
+    rate="$(python3 -c '
+import json, sys
+try:
+    r = json.load(open(sys.argv[1]))["rate"]
+except (ValueError, KeyError):
+    print("-"); sys.exit()
+print("%s %.2f" % (r["target"], r["ratio"]))' "$TMP/run.json")"
     if [[ "$rc" == 0 && "$max" == 32 && "$conns" == 32 && "$stopped" == p99 &&
-          "$steps" == "8,16,32,64,64" && "$passes" == "true,true,true,false,false" ]]; then
-        pass "paced knee" "steps=$steps p99=$p99s max=$max"
+          "$steps" == "8,16,32,64,64" && "$passes" == "true,true,true,false,false" &&
+          "${rate% *}" == 320 ]] && awk -v r="${rate#* }" 'BEGIN { exit !(r > 0.9 && r < 1.1) }'; then
+        pass "paced knee" "steps=$steps p99=$p99s max=$max rate=$rate"
     else
-        fail "paced knee" "rc=$rc conns=$conns max=$max stopped=$stopped steps=$steps pass=$passes p99=$p99s"
+        fail "paced knee" "rc=$rc conns=$conns max=$max stopped=$stopped steps=$steps pass=$passes p99=$p99s rate=$rate"
     fi
 else
     fail "paced knee" "the 2 ms server never started"

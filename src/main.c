@@ -1376,6 +1376,7 @@ int main(int argc, char **argv)
     }
     double elapsed = 0;
     int report_conns = num_connections;
+    double report_rate = rate;   /* what the reported window was offered */
     uint64_t *rps_history = NULL;
     ramp_result_t ramp_res = {0};
 
@@ -1420,6 +1421,9 @@ int main(int argc, char **argv)
                                                                      : ramp_res.num_steps - 1];
         elapsed = st->elapsed_sec;
         report_conns = st->connections;
+        /* With --rate every connection keeps its pace, so a step of n
+           connections was offered n/c of the rate */
+        report_rate = rate * st->connections / num_connections;
         goto report;
     }
 
@@ -1621,7 +1625,7 @@ report:
             snprintf(target, sizeof(target), "%s:%d%s", host, port, path);
         stats_print_json(&total, elapsed, num_templates, ws_mode,
                          target, report_conns, num_threads,
-                         pipeline_depth, duration_sec, rate,
+                         pipeline_depth, duration_sec, report_rate,
                          ramp.p99_us ? &ramp_res : NULL,
                          timeline_on ? &tl : NULL);
     } else if (tui_mode) {
@@ -1631,7 +1635,8 @@ report:
         if (rate > 0) stats_print_rate(&total, elapsed, rate, num_connections);
     } else {
         stats_print(&total, elapsed, num_templates, ws_mode);
-        if (rate > 0) stats_print_rate(&total, elapsed, rate, num_active);
+        if (rate > 0) stats_print_rate(&total, elapsed, report_rate,
+                                       ramp.p99_us ? report_conns : num_active);
         if (ramp.p99_us) ramp_print_result(&ramp_res);
         if (timeline_on) timeline_print_result(&tl);
     }
