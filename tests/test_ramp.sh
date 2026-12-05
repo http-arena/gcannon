@@ -20,7 +20,9 @@
 #   ctrl-c         before the first step is measured: nothing to report, 130;
 #                  after one passed: its results, stopped "interrupted"
 #   steps          --ramp-step without --ramp-p99: no threshold, every step up
-#                  to -c passes against a server that answers them all
+#                  to -c passes against a server that answers them all, and
+#                  stderr marks each window's edges ("gcannon: step N window
+#                  open, n connections" / "... closed")
 #   holds          a server that holds at most 5 connections: the step that
 #                  goes past it fails on its connections, and max is the last
 #                  step it held
@@ -197,11 +199,13 @@ fi
 # ── steps: the step ramp without a threshold ──
 IFS=$'\t' read -r rc conns max stopped steps _ passes _ setup _ <<<"$(run_ramp \
     "http://127.0.0.1:$FAST_PORT/" -t 2 -c 8 -d 1s --ramp 2 --ramp-step +2)"
-if [[ "$rc" == 0 && "$max" == 8 && "$conns" == 8 && "$stopped" == ceiling &&
+edges="$(HOME="$TMP" "$GCANNON" "http://127.0.0.1:$FAST_PORT/" -t 2 -c 8 -d 1s --ramp 2 --ramp-step +2 \
+    --json 2>&1 >/dev/null | grep -cE '^gcannon: step [0-9]+ window (open, [0-9]+ connections|closed)$')"
+if [[ "$rc" == 0 && "$max" == 8 && "$conns" == 8 && "$stopped" == ceiling && "$edges" == 8 &&
       "$steps" == "2,4,6,8" && "$passes" == "true,true,true,true" && "$setup" == "$steps" ]]; then
     pass "steps" "steps=$steps"
 else
-    fail "steps" "rc=$rc conns=$conns max=$max stopped=$stopped steps=$steps pass=$passes set_up=$setup"
+    fail "steps" "rc=$rc conns=$conns max=$max stopped=$stopped steps=$steps pass=$passes set_up=$setup edges=$edges"
 fi
 
 # ── holds: a server that keeps at most 5 connections ──

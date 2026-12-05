@@ -221,7 +221,7 @@ The step ramp finds how many connections a server takes. The fleet grows a step 
 - **A failing step is measured once more**, straight away, before the ramp stops, so one noisy window doesn't end it early. This doesn't apply when connections lost their sockets, since they never get them back.
 - **Doubling brackets the answer.** The limit lies between the last step that passed and the one that failed. To narrow it, run again from the passing count with `+n` steps.
 
-The step table prints as the ramp goes (on stderr with `--json`). Below it come the results of the last step that passed, or the last step if none did, and then a line that sums up. Here it runs against `tests/ramp_server.py --service-ms 2`, which answers one request at a time in 2 ms each, so p99 grows by about 2 ms per connection:
+The step table prints as the ramp goes (on stderr with `--json`), and stderr marks each window's edges, `gcannon: step 3 window open, 101024 connections` and `gcannon: step 3 window closed`, for a harness that reads the server's own counters (CPU, memory) over exactly the windows measured. Below it come the results of the last step that passed, or the last step if none did, and then a line that sums up. Here it runs against `tests/ramp_server.py --service-ms 2`, which answers one request at a time in 2 ms each, so p99 grows by about 2 ms per connection:
 
 ```
   Ramp:      from 1 connection, x2 per step, while p99 stays within 12.00ms

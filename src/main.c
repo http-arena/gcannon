@@ -551,9 +551,13 @@ static worker_stats_t *run_ramp(thread_ctx_t *ctxs, const int num_threads,
             ctl_all(ctxs, num_threads, CTL_RESET);
             struct timespec opened;
             clock_gettime(CLOCK_MONOTONIC, &opened);
+            /* The window's edges, for whoever reads the server's own counters
+               (CPU, memory) over exactly the steps measured */
+            fprintf(stderr, "gcannon: step %d window open, %d connections\n", res->num_steps + 1, n);
             sleep_running(p->window_sec * 1000L);
             if (!g_running) goto out;   /* a window cut short says nothing */
             ctl_all(ctxs, num_threads, CTL_SNAPSHOT);
+            fprintf(stderr, "gcannon: step %d window closed\n", res->num_steps + 1);
             if (!g_running) goto out;
 
             /* The window closed when the last worker copied its stats out */
