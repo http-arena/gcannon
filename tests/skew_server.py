@@ -1,0 +1,111 @@
+#!/usr/bin/env python3
+"""Keep-alive HTTP/1.1 server for the --skew tests, built the way a server with
+one event loop per CPU is: one process per CPU, each pinned to its CPU with its
+own SO_REUSEPORT listener on the same port. The kernel hands each connection to
+one of them, and it stays there.
+
+--procs N           processes, pinned to the first N CPUs this one may use
+                    (fewer if it may use fewer)
+--idle-timeout S    close a connection that has had no request for S seconds
+
+Binds an ephemeral port on 127.0.0.1 and prints "PORT <n> CPUS <a,b,...>" once
+every process listens. SIGTERM stops them all.
+"""
+
+import argparse
+import asyncio
+import os
+import resource
+import signal
+import socket
+import sys
+
+OK = b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 2\r\n\r\nok"
+
+
+def listener(port):
+    s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEPORT, 1)
+    s.bind(("127.0.0.1", port))
+    return s
+
+
+async def serve(sock, idle_timeout):
+    async def handle(reader, writer):
+        try:
+            while True:
+                if idle_timeout > 0:
+                    await asyncio.wait_for(reader.readuntil(b"\r\n\r\n"), idle_timeout)
+                else:
+                    await reader.readuntil(b"\r\n\r\n")
+                writer.write(OK)
+        except (asyncio.IncompleteReadError, asyncio.TimeoutError, ConnectionError,
+                asyncio.LimitOverrunError):
+            pass
+        finally:
+            writer.close()
+
+    srv = await asyncio.start_server(handle, sock=sock, backlog=65535)
+    async with srv:
+        await asyncio.Event().wait()
+
+
+def child(cpu, port, idle_timeout, ready):
+    os.sched_setaffinity(0, {cpu})
+    sock = listener(port)
+    sock.listen(65535)
+    os.write(ready, b"1")
+    os.close(ready)
+    signal.signal(signal.SIGTERM, lambda *_: os._exit(0))
+    asyncio.run(serve(sock, idle_timeout))
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--procs", type=int, default=4)
+    ap.add_argument("--idle-timeout", type=float, default=0.0)
+    args = ap.parse_args()
+
+    soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+    resource.setrlimit(resource.RLIMIT_NOFILE, (hard, hard))
+
+    cpus = sorted(os.sched_getaffinity(0))[:max(1, args.procs)]
+    # Holds the port; never listens, so it takes no connections
+    hold = listener(0)
+    port = hold.getsockname()[1]
+
+    r, w = os.pipe()
+    kids = []
+    for cpu in cpus:
+        pid = os.fork()
+        if pid == 0:
+            os.close(r)
+            child(cpu, port, args.idle_timeout, w)
+            os._exit(0)
+        kids.append(pid)
+    os.close(w)
+    for _ in cpus:
+        os.read(r, 1)
+
+    def stop(*_):
+        for pid in kids:
+            try:
+                os.kill(pid, signal.SIGTERM)
+            except ProcessLookupError:
+                pass
+        for pid in kids:
+            try:
+                os.waitpid(pid, 0)
+            except ChildProcessError:
+                pass
+        sys.exit(0)
+
+    signal.signal(signal.SIGTERM, stop)
+    signal.signal(signal.SIGINT, stop)
+    print("PORT %d CPUS %s" % (port, ",".join(map(str, cpus))), flush=True)
+    while True:
+        signal.pause()
+
+
+if __name__ == "__main__":
+    main()

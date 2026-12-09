@@ -65,6 +65,8 @@ gcannon http://localhost:8080 --raw get.raw,post.raw -c 256 -t 4 -d 5s
 | `--ramp-tries` | 2 | The windows a step may take, 1 to 10 (with `--ramp-p99`): one that fails is measured again until it passes or runs out, and the last step, at `-c`, takes them all. The results are the best passing window |
 | `--idle` | | Part of `-c` (a count, or a share like `90%`) that opens, sends one request and is then left alone. See [Idle connections](#idle-connections-and-a-timed-ramp---idle---ramp-up) |
 | `--ramp-up` | | Open the connections beyond `--ramp` evenly over this long, inside the measured window (`2m`). Needs `--ramp` |
+| `--skew` | | After a window with every connection busy, quiet the connections of this share of the server's CPUs (`50%`) and measure again. The server must be on this host. See [Uneven load](#uneven-load-over-the-servers-cpus---skew) |
+| `--skew-settle` | 10s | How long after the connections go quiet the second window opens (with `--skew`) |
 | `--version` | | Print the version and exit |
 | `--clear-history` | | Clear saved run history and exit |
 
@@ -301,6 +303,32 @@ A server holds far more connections than it serves at once, and has to shed the 
 
 `--idle` can't be combined with `--ws`, `--tui` or `--ramp-p99`, and `--ramp-up` can't with `--ws`, `--tui` or `--ramp-p99`.
 
+### Uneven load over the server's CPUs (`--skew`)
+
+```bash
+# 8192 connections. After 5 s, a 10 s window with all of them busy; then the
+# connections of half the server's CPUs go quiet, and 10 s later a second window
+gcannon http://127.0.0.1:8080/ -c 8192 -t 64 -d 10s --settle 5s --skew 50%
+```
+
+Many servers run one event loop per CPU and keep a connection on the loop that accepted it. An even load keeps every loop busy. When it isn't even, a loop whose connections have gone quiet can't take work from one that still has some, and its CPU sits idle. `--skew` makes the load uneven on purpose and measures what that costs. Against `tests/skew_server.py --procs 4` (one process pinned to each of four CPUs, two cores' worth), `-c 64 -t 2 -d 2s --skew 50% --skew-settle 1s`:
+
+```
+  Skew:       2 of 4 server CPUs quiet: 35 of 64 connections
+              CPU readings agree 100%; 0 quiet connections closed by the server
+              even 296.77K req/s (p99 482us), skewed 0.82 of it
+```
+
+- **Two windows of `-d`.** In the first, every connection is busy (closed loop). Then the connections of a share of the server's CPUs go quiet: nothing more is sent on them, and they stay open. `--skew-settle` later (10 s by default) the second window runs on the rest. The results are the second window's. The `Skew:` lines give the first window's rate and the ratio between them.
+- **Which CPU serves a connection.** Over loopback the kernel takes a packet in on the CPU that sent it, so `SO_INCOMING_CPU` on gcannon's socket names the CPU the server's thread was on when it wrote the last response. gcannon reads it 16 times for each connection, a couple of response times apart, and places the connection on the CPU named most often. A connection stays with one server thread, so the connections of a thread end up together as long as the thread mostly stays on one CPU, which a busy thread does. A server that gives requests to whichever thread is free scatters its connections at random, and their readings seldom agree.
+- **Whole CPUs go quiet**, with every connection placed on them. The CPUs that keep their load are spread over as many cores as there are, one SMT sibling of each first, so a server whose threads are pinned ends up where one the scheduler places does.
+- **Some connections stay busy anyway**: one with no reading, one reopened during the readings, and those on a CPU with under a quarter of the median CPU's connections, which is a stray reading rather than a CPU of the server's.
+- **The server may close the quiet ones.** gcannon counts them and never reopens one, since a new connection could land on any thread. The busy ones are reopened as usual.
+- **The server has to be on this host,** reached over loopback, with Receive Packet Steering off for `lo` (`/sys/class/net/lo/queues/rx-0/rps_cpus` all zeros, the default). Otherwise the readings would name the wrong CPU, so gcannon refuses to run.
+- `--json` adds a `skew` block: the CPUs found and made quiet, the connections made quiet and those not placed, how often the readings agreed, the first window's rate and latency, and `ratio`, the second window's rate over the first's.
+
+`--skew` can't be combined with `--rate`, `--idle`, `--ramp-p99`, `--ramp-up`, `--ws`, `--tui`, `-r` or `https://`.
+
 ### HTTPS
 
 `https://` targets run over TLS 1.3. OpenSSL does the handshake, then the record keys go to kernel TLS (kTLS), which encrypts and decrypts on the socket itself. The io_uring hot path is the same as for `http://`, and every mode works over TLS: pipelining, `--raw`, placeholders, `-r` and `--ws`.
@@ -476,7 +504,7 @@ gcannon http://localhost:8080/ -c 512 -t 8 -d 10s --json
 }
 ```
 
-In WebSocket mode, additional `ws_upgrades` and `ws_frames` fields are included. `--rate` adds a `rate` block, `--idle` an `idle` block, `--ramp-up` and `--idle` a `timeline`, and `--ramp-p99` a `ramp` block (see [Ramp to a p99 threshold](#ramp-to-a-p99-threshold---ramp-p99)). Pipe to `jq` for filtering:
+In WebSocket mode, additional `ws_upgrades` and `ws_frames` fields are included. `--rate` adds a `rate` block, `--idle` an `idle` block, `--ramp-up` and `--idle` a `timeline`, `--ramp-p99` a `ramp` block (see [Ramp to a p99 threshold](#ramp-to-a-p99-threshold---ramp-p99)), and `--skew` a `skew` block (see [Uneven load](#uneven-load-over-the-servers-cpus---skew)). Pipe to `jq` for filtering:
 
 ```bash
 gcannon http://localhost:8080/ -c 512 -t 8 -d 5s --json | jq '.rps'

@@ -637,10 +637,24 @@ static void idle_lost(worker_t *w, const int conn_idx)
     close_conn(w, c, conn_idx);
 }
 
+/* --skew: the server closed a connection that had gone quiet. It stays closed,
+   like an idle one: reopened, it would land on whichever thread the kernel
+   picks and undo what quieting it was for. */
+__attribute__((noinline, cold))
+static void quiet_lost(worker_t *w, const int conn_idx)
+{
+    w->quiet_closed++;
+    close_conn(w, &w->conns[conn_idx], conn_idx);
+}
+
 static void reconnect(worker_t *w, const int conn_idx)
 {
     if (__builtin_expect(conn_idx >= w->num_active, 0)) {
         idle_lost(w, conn_idx);
+        return;
+    }
+    if (__builtin_expect(w->conns[conn_idx].state == CONN_PARKED, 0)) {
+        quiet_lost(w, conn_idx);
         return;
     }
     conn_settle(w, &w->conns[conn_idx]);   /* a failed first attempt counts */
@@ -858,6 +872,7 @@ void worker_init(worker_t *w,
                  const uint64_t slot_ns,
                  const uint64_t slot_base_ns,
                  const int spread_slots,
+                 const int skew_looks,
                  volatile int *running)
 {
     memset(w, 0, sizeof(*w));
@@ -885,6 +900,7 @@ void worker_init(worker_t *w,
     w->slot_ns           = slot_ns;
     w->slot_base_ns      = slot_base_ns;
     w->spread_slots      = spread_slots;
+    w->skew_looks        = skew_looks;
     w->conn_target       = conn_target > 0 && conn_target < num_active
                          ? conn_target : num_active;
     w->ramp_p99_us       = ramp_p99_us;
@@ -916,8 +932,20 @@ void worker_init(worker_t *w,
         }
     }
 
-    if (ramp_p99_us || w->timeline) {
-        /* What main reads at the end of each step (CTL_SNAPSHOT) */
+    if (skew_looks > 0) {
+        w->look_cpu  = malloc((size_t)num_active * skew_looks * sizeof(*w->look_cpu));
+        w->look_resp = calloc(num_active, sizeof(*w->look_resp));
+        w->look_gen  = calloc(num_active, sizeof(*w->look_gen));
+        w->quiet     = calloc(num_active, sizeof(*w->quiet));
+        if (!w->look_cpu || !w->look_resp || !w->look_gen || !w->quiet) {
+            fprintf(stderr, "[w%d] calloc: out of memory\n", id);
+            exit(1);
+        }
+    }
+
+    if (ramp_p99_us || w->timeline || skew_looks > 0) {
+        /* What main reads at the end of each step (CTL_SNAPSHOT), or of
+           --skew's even window */
         w->snap = calloc(1, sizeof(*w->snap));
         if (!w->snap) {
             fprintf(stderr, "[w%d] calloc: out of memory\n", id);
@@ -1151,12 +1179,64 @@ static void ramp_open(worker_t *w)
         w->ramp_start_ns = 0;
 }
 
+/* --skew: note the CPU that last answered each active connection, in column
+   look_next. Over loopback the kernel takes a packet in on the CPU that sent
+   it, so SO_INCOMING_CPU names the CPU the server's thread was on when it
+   wrote the connection's last response. -1 when it has answered nothing since
+   the last reading (or isn't open), -2 once it has been reopened since the
+   first: wherever it is now, it isn't where it was read. */
+static void skew_look(worker_t *w)
+{
+    const int k = w->look_next;
+    for (int i = 0; i < w->num_active; i++) {
+        const gc_conn_t *c = &w->conns[i];
+        int16_t *row = &w->look_cpu[(size_t)i * w->skew_looks];
+        if (k == 0) {
+            w->look_gen[i]  = c->gen;
+            w->look_resp[i] = -1;
+        }
+        if (c->gen != w->look_gen[i]) {
+            row[k] = -2;
+            continue;
+        }
+        int cpu = -1;
+        if (c->state == CONN_ACTIVE && c->responses_recv != w->look_resp[i]) {
+            socklen_t len = sizeof(cpu);
+            if (getsockopt(c->fd, SOL_SOCKET, SO_INCOMING_CPU, &cpu, &len) < 0 ||
+                cpu < 0 || cpu > INT16_MAX)
+                cpu = -1;
+        }
+        row[k] = (int16_t)cpu;
+        w->look_resp[i] = c->responses_recv;
+    }
+}
+
+/* --skew: park the connections main marked in quiet. Each finishes what it has
+   in flight and its socket stays open; the closed loop only sends on an active
+   connection (fire_requests_at), so that is all it takes. One that is not
+   active right now (reopening) is left as it is, and unmarked, so main counts
+   what was parked. */
+static void skew_quiet(worker_t *w)
+{
+    for (int i = 0; i < w->num_active; i++) {
+        if (!w->quiet[i]) continue;
+        if (w->conns[i].state == CONN_ACTIVE)
+            w->conns[i].state = CONN_PARKED;
+        else
+            w->quiet[i] = 0;
+    }
+}
+
 /* Do what main asked for (worker_t.ctl), then tell it so. Never inlined: it
    runs a few times a run, and inlined into worker_loop its locals pushed the
    loop's own out of registers and onto the stack, on every completion. */
 __attribute__((noinline, cold))
 static void worker_ctl(worker_t *w, const int req)
 {
+    if (req & CTL_LOOK)
+        skew_look(w);
+    if (req & CTL_QUIET)
+        skew_quiet(w);
     if (req & CTL_SNAPSHOT) {
         if (w->timeline)
             timeline_snapshot(w);
@@ -1732,6 +1812,10 @@ void worker_destroy(worker_t *w)
     free(w->pace_heap);
     free(w->free_q);
     free(w->idle);
+    free(w->look_cpu);
+    free(w->look_resp);
+    free(w->look_gen);
+    free(w->quiet);
     if (w->snap) {
         free(w->snap->tpl_latency);
         free(w->snap);
