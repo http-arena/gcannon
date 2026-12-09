@@ -11,9 +11,17 @@
 #                  the marks on stderr at the edges of both windows
 #   kept closed    quiet connections the server closes are counted, and never
 #                  reopened; the busy ones keep going
+#   busy closed    after the skew no connection is opened: busy ones the
+#                  server closes are counted and gone, none reopened
+#   keep           --skew-keep 2: two of the server's four CPUs keep their load
+#   active         --skew-active 20: exactly 20 connections stay busy, all on
+#                  the CPUs kept; more than those CPUs hold fails the run
 #   one loop       a server on one CPU has nothing to skew: none goes quiet
 #   server CPUs    --skew-cpus names the server's CPUs: readings that name
 #                  others are left out, so naming the wrong ones places nothing
+#   unplaced quiet with one of the server's two CPUs named, the connections on
+#                  the other can't be placed: they go quiet, and only those
+#                  placed on a CPU that keeps its load stay busy
 #   arg errors     a bad --skew or --skew-settle, and the options --skew refuses
 #   no flags       without it, no skew lines or keys appear
 #
@@ -104,6 +112,17 @@ if (( NCPU < 2 )); then
 else
     # ── groups: every CPU found, half of them quiet ──
     start_server groups --procs 4
+    run_json "http://127.0.0.1:$PORT/" -c 64 -t 2 -d 1s --skew-keep 2 --skew-settle 0
+    check "keep" 's["keep"]==2 and s["cpus"]==n and s["cpus_quiet"]==n-2 and "share_pct" not in s'
+    run_json "http://127.0.0.1:$PORT/" -c 64 -t 2 -d 1s --skew-keep 2 --skew-active 20 --skew-settle 0
+    check "active" 's["active"]==20 and s["connections"]-s["connections_quiet"]==20 and s["cpus_quiet"]==n-2'
+    out="$(HOME="$TMP" "$GCANNON" "http://127.0.0.1:$PORT/" -c 64 -t 2 -d 1s --skew-keep 1 \
+           --skew-active 60 --skew-settle 0 2>&1)"; rcx=$?
+    if (( rcx != 0 )) && grep -qF "the CPU that keeps its load holds" <<<"$out"; then
+        pass "active too many" "$(grep -F Error <<<"$out")"
+    else
+        fail "active too many" "rc=$rcx $(grep -E 'Error|Skew: +[0-9]' <<<"$out" | tr '\n' ' ')"
+    fi
     run_json "http://127.0.0.1:$PORT/" -c 64 -t 2 -d 2s --skew 50% --skew-settle 1s
     check "groups" 's["cpus"]==n and s["cpus_quiet"]==n//2 and s["agreement"]>=0.9 and s["looks"]==16 and s["connections"]==64 and 0<s["connections_quiet"]<64 and s["connections_unplaced"]<=2 and s["quiet_closed_by_server"]==0 and s["even"]["rps"]>0 and s["ratio"]>0 and d["rps"]>0 and d["reconnects"]==0'
 
@@ -124,7 +143,13 @@ else
     # ── kept closed: the server closes the quiet ones, and they stay closed ──
     start_server closer --procs 4 --idle-timeout 1
     run_json "http://127.0.0.1:$PORT/" -c 64 -t 2 -d 2s --skew 50% --skew-settle 2s
-    check "kept closed" 's["connections_quiet"]>0 and s["quiet_closed_by_server"]==s["connections_quiet"] and d["reconnects"]==0 and d["errors"]["read"]==0 and d["rps"]>0'
+    check "kept closed" 's["connections_quiet"]>0 and s["quiet_closed_by_server"]==s["connections_quiet"] and s["busy_closed_by_server"]==0 and d["reconnects"]==0 and d["errors"]["read"]==0 and d["rps"]>0'
+    stop_server
+
+    # ── busy closed: the server closes every connection after 5,000 answers ──
+    start_server capped --procs 4 --max-requests 5000
+    run_json "http://127.0.0.1:$PORT/" -c 64 -t 2 -d 2s --skew-keep 2 --skew-settle 1s
+    check "busy closed" 's["busy_closed_by_server"]>0 and s["busy_closed_by_server"]<=s["connections"]-s["connections_quiet"] and d["reconnects"]==0'
     stop_server
 fi
 
@@ -144,6 +169,8 @@ else
     else
         fail "other CPUs" "rc=$rcx $(grep -E 'Error|Skew: +[0-9]' <<<"$out" | tr '\n' ' ')"
     fi
+    run_json "http://127.0.0.1:$PORT/" -c 16 -t 2 -d 1s --skew 50% --skew-settle 0 --skew-cpus "${cpus%%,*}"
+    check "unplaced quiet" 's["cpus"]==1 and s["cpus_quiet"]==0 and s["connections_unplaced"]>0 and s["connections_quiet"]==s["connections_unplaced"] and d["rps"]>0'
     stop_server
 fi
 
@@ -179,6 +206,13 @@ check_err "skew with p99"     "--skew cannot be combined with --ramp-p99" "$U" -
 check_err "skew with ramp-up" "--skew cannot be combined with --ramp-up"  "$U" -c 8 -t 2 -d 2s --skew 50% --ramp 4 --ramp-up 1s
 check_err "skew over https"   "--skew takes http:// only"                 "https://127.0.0.1:1/" -c 8 -t 2 -d 1s --skew 50%
 check_err "cpus alone"        "--skew-cpus needs --skew"                  "$U" -c 8 -t 2 -d 1s --skew-cpus 0-3
+check_err "keep of none"      "--skew-keep takes a number of the server's CPUs" "$U" -c 8 -t 2 -d 1s --skew-keep 0
+check_err "keep not a number" "--skew-keep takes a number of the server's CPUs" "$U" -c 8 -t 2 -d 1s --skew-keep 2x
+check_err "keep and share"    "--skew and --skew-keep cannot be combined" "$U" -c 8 -t 2 -d 1s --skew 50% --skew-keep 2
+check_err "keep with --rate"  "--skew-keep cannot be combined with --rate" "$U" -c 8 -t 2 -d 1s --skew-keep 2 --rate 100
+check_err "active alone"      "--skew-active needs --skew or --skew-keep" "$U" -c 8 -t 2 -d 1s --skew-active 4
+check_err "active of none"    "--skew-active takes a number of connections" "$U" -c 8 -t 2 -d 1s --skew-keep 2 --skew-active 0
+check_err "active of all"     "--skew-active (8) must be below -c (8)"   "$U" -c 8 -t 2 -d 1s --skew-keep 2 --skew-active 8
 check_err "cpus not a list"   "--skew-cpus takes the server's CPUs"       "$U" -c 8 -t 2 -d 1s --skew 50% --skew-cpus abc
 check_err "cpus backwards"    "--skew-cpus takes the server's CPUs"       "$U" -c 8 -t 2 -d 1s --skew 50% --skew-cpus 3-1
 check_err "cpus empty item"   "--skew-cpus takes the server's CPUs"       "$U" -c 8 -t 2 -d 1s --skew 50% --skew-cpus 0,,2

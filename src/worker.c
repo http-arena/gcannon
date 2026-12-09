@@ -637,13 +637,17 @@ static void idle_lost(worker_t *w, const int conn_idx)
     close_conn(w, c, conn_idx);
 }
 
-/* --skew: the server closed a connection that had gone quiet. It stays closed,
-   like an idle one: reopened, it would land on whichever thread the kernel
-   picks and undo what quieting it was for. */
+/* --skew: once the connections have gone quiet, gcannon opens none. One the
+   server closes, quiet or busy, stays closed and is counted: reopened, it would
+   land on whichever thread the kernel picks and undo what the skew set up. A
+   server that closes busy connections is left with fewer of them. */
 __attribute__((noinline, cold))
-static void quiet_lost(worker_t *w, const int conn_idx)
+static void skew_lost(worker_t *w, const int conn_idx)
 {
-    w->quiet_closed++;
+    if (w->conns[conn_idx].state == CONN_PARKED)
+        w->quiet_closed++;
+    else
+        w->busy_closed++;
     close_conn(w, &w->conns[conn_idx], conn_idx);
 }
 
@@ -653,8 +657,8 @@ static void reconnect(worker_t *w, const int conn_idx)
         idle_lost(w, conn_idx);
         return;
     }
-    if (__builtin_expect(w->conns[conn_idx].state == CONN_PARKED, 0)) {
-        quiet_lost(w, conn_idx);
+    if (__builtin_expect(w->skewed, 0)) {
+        skew_lost(w, conn_idx);
         return;
     }
     conn_settle(w, &w->conns[conn_idx]);   /* a failed first attempt counts */
@@ -1213,18 +1217,26 @@ static void skew_look(worker_t *w)
 
 /* --skew: park the connections main marked in quiet. Each finishes what it has
    in flight and its socket stays open; the closed loop only sends on an active
-   connection (fire_requests_at), so that is all it takes. One that is not
-   active right now (reopening) is left as it is, and unmarked, so main counts
-   what was parked. */
+   connection (fire_requests_at), so that is all it takes. From here on no
+   connection is opened (skew_lost), so one that is being reopened right now is
+   dropped, busy or quiet: it would land wherever the kernel puts it. Main
+   counts the busy ones as those left unmarked. */
 static void skew_quiet(worker_t *w)
 {
     for (int i = 0; i < w->num_active; i++) {
-        if (!w->quiet[i]) continue;
-        if (w->conns[i].state == CONN_ACTIVE)
-            w->conns[i].state = CONN_PARKED;
-        else
-            w->quiet[i] = 0;
+        gc_conn_t *c = &w->conns[i];
+        if (c->state == CONN_ACTIVE) {
+            if (w->quiet[i])
+                c->state = CONN_PARKED;
+            continue;
+        }
+        if (c->state != CONN_CLOSED) {
+            close_conn(w, c, i);
+            c->gen++;   /* what is still in flight for it is stale */
+        }
+        w->quiet[i] = 1;
     }
+    w->skewed = 1;
 }
 
 /* Do what main asked for (worker_t.ctl), then tell it so. Never inlined: it

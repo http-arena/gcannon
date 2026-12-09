@@ -796,6 +796,20 @@ static int parse_skew(const char *s, double *pct)
     return 0;
 }
 
+/* A count: digits only, 1 to max. -1 when it isn't one. */
+static int parse_count(const char *s, const long max, int *out)
+{
+    if (*s < '0' || *s > '9')
+        return -1;
+    char *end;
+    errno = 0;
+    const long v = strtol(s, &end, 10);
+    if (errno || *end != '\0' || v < 1 || v > max)
+        return -1;
+    *out = (int)v;
+    return 0;
+}
+
 /* "0-31,64-95": CPU numbers and ranges, comma-separated, into mask (SKEW_CPUS
    of them). -1 when it isn't one. */
 static int parse_cpu_list(const char *s, uint8_t *mask)
@@ -924,12 +938,18 @@ static int cmp_int(const void *a, const void *b)
  * that thread moves between CPUs, as long as it mostly stays put; a server that
  * hands requests to any thread scatters its connections at random.
  *
- * Then share_pct of those CPUs, whole ones, go quiet: their connections stop
- * sending and stay open. The CPUs that keep their load are spread over as many
+ * Then share_pct of those CPUs, whole ones, go quiet (with --skew-keep, all but
+ * that many): their connections stop sending and stay open. The CPUs that keep their load are spread over as many
  * cores as there are, so that a server pinned to its CPUs loses what one the
  * scheduler places would. A CPU with under a quarter of the median CPU's
- * connections is no CPU of the server's, but a stray reading: its connections
- * stay busy, as do those with no reading or reopened in between.
+ * connections is no CPU of the server's, but a stray reading. Only connections
+ * placed on a CPU that keeps its load stay busy: those on a stray CPU, with no
+ * reading, or reopened in between go quiet too, so every server keeps the
+ * same share of its connections busy, wherever its readings fall. With
+ * --skew-active, exactly that many of them stay busy, as evenly as they can
+ * over the CPUs that keep their load, picked in a shuffled order so that they
+ * are spread over gcannon's threads and not its first connections. The run
+ * fails when those CPUs hold fewer.
  *
  * Then settle_sec, for the server to do whatever it does about it, and the
  * caller measures the skewed window. Returns 0, or -1 when Ctrl-C came, or the
@@ -1038,8 +1058,11 @@ static int run_skew(thread_ctx_t *ctxs, const int num_threads, const int window_
 
     /* Those that keep their load: one per core first, in CPU order, then the
        rest of the cores' siblings if more are needed */
-    res->cpus_quiet = (int)(res->cpus * res->share_pct / 100.0);
-    int kept = 0;
+    if (res->keep > 0)
+        res->cpus_quiet = res->cpus > res->keep ? res->cpus - res->keep : 0;
+    else
+        res->cpus_quiet = (int)(res->cpus * res->share_pct / 100.0);
+    int kept = 0, kept_cpu[SKEW_CPUS];
     for (int pass = 0; pass < 2; pass++)
         for (int c = 0; c < SKEW_CPUS && kept < res->cpus - res->cpus_quiet; c++) {
             if (!server[c] || keep[c]) continue;
@@ -1047,18 +1070,87 @@ static int run_skew(thread_ctx_t *ctxs, const int num_threads, const int window_
             if (pass == 0 && core_kept[core]) continue;
             core_kept[core] = 1;
             keep[c] = 1;
-            kept++;
+            kept_cpu[kept++] = c;
         }
 
-    for (int t = 0, j = 0; t < num_threads; t++) {
-        worker_t *w = &ctxs[t].worker;
-        for (int i = 0; i < w->num_active; i++, j++) {
-            const int cpu = place[j];
-            const int placed = cpu >= 0 && server[cpu];
-            w->quiet[i] = placed && !keep[cpu];
-            res->conns_unplaced += !placed;
+    /* --skew-active: each CPU kept takes its even share of the busy ones, as
+       far as it holds them, and those with more make up what others lack */
+    int *quota = calloc(SKEW_CPUS, sizeof(int));
+    if (!quota) {
+        fprintf(stderr, "Error: out of memory\n");
+        exit(1);
+    }
+    if (res->active > 0) {
+        int left = res->active;
+        for (int k = 0; k < kept; k++) {
+            const int c = kept_cpu[k];
+            const int want = res->active / kept + (k < res->active % kept);
+            quota[c] = want < count[c] ? want : count[c];
+            left -= quota[c];
+        }
+        for (int k = 0; k < kept && left > 0; k++) {
+            const int c = kept_cpu[k];
+            const int more = count[c] - quota[c] < left ? count[c] - quota[c] : left;
+            quota[c] += more;
+            left -= more;
+        }
+        if (left > 0) {
+            int held = 0;
+            for (int k = 0; k < kept; k++)
+                held += count[kept_cpu[k]];
+            if (kept == 1)
+                fprintf(stderr, "Error: --skew-active: the CPU that keeps its load holds %d "
+                                "connections, fewer than %d\n", held, res->active);
+            else
+                fprintf(stderr, "Error: --skew-active: the %d CPUs that keep their load hold %d "
+                                "connections, fewer than %d\n", kept, held, res->active);
+            free(count); free(sizes); free(server); free(keep); free(core_kept); free(place);
+            free(quota);
+            return -1;
         }
     }
+
+    /* Every connection, in a shuffled order (a fixed seed, so a run can be
+       repeated), which --skew-active takes its busy ones from */
+    int *ord_t = malloc((size_t)conns * sizeof(int)), *ord_i = malloc((size_t)conns * sizeof(int));
+    if (!ord_t || !ord_i) {
+        fprintf(stderr, "Error: out of memory\n");
+        exit(1);
+    }
+    for (int t = 0, j = 0; t < num_threads; t++)
+        for (int i = 0; i < ctxs[t].worker.num_active; i++, j++) {
+            ord_t[j] = t;
+            ord_i[j] = i;
+        }
+    uint64_t rng = 0x9E3779B97F4A7C15ULL;
+    for (int j = conns - 1; j > 0; j--) {
+        rng ^= rng << 13; rng ^= rng >> 7; rng ^= rng << 17;
+        const int r = (int)(rng % (uint64_t)(j + 1));
+        const int st = ord_t[j], si = ord_i[j];
+        ord_t[j] = ord_t[r]; ord_i[j] = ord_i[r];
+        ord_t[r] = st;       ord_i[r] = si;
+    }
+    int *offset = calloc(num_threads, sizeof(int));
+    if (!offset) {
+        fprintf(stderr, "Error: out of memory\n");
+        exit(1);
+    }
+    for (int t = 1; t < num_threads; t++)
+        offset[t] = offset[t - 1] + ctxs[t - 1].worker.num_active;
+    for (int j = 0; j < conns; j++) {
+        worker_t *w = &ctxs[ord_t[j]].worker;
+        const int i = ord_i[j];
+        const int cpu = place[offset[ord_t[j]] + i];
+        const int placed = cpu >= 0 && server[cpu];
+        int busy = placed && keep[cpu];
+        if (busy && res->active > 0) {
+            busy = quota[cpu] > 0;
+            if (busy) quota[cpu]--;
+        }
+        w->quiet[i] = !busy;
+        res->conns_unplaced += !placed;
+    }
+    free(ord_t); free(ord_i); free(offset); free(quota);
     ctl_all(ctxs, num_threads, CTL_QUIET);
     /* A worker unmarks the ones it couldn't park (reopening just then) */
     for (int t = 0; t < num_threads; t++) {
@@ -1106,6 +1198,8 @@ int main(int argc, char **argv)
     double idle_pct = 0;                    /* ...or a share of -c */
     int idle_set = 0;
     double skew_pct = 0;                    /* --skew: of the server's CPUs, those quieted */
+    int skew_keep = 0;                      /* --skew-keep: ...or the number that keep their load */
+    int skew_active = 0;                    /* --skew-active: busy connections, 0 = all of theirs */
     int skew_settle_sec = 10, skew_settle_set = 0;   /* --skew-settle */
     const char *skew_cpus = NULL;           /* --skew-cpus: the server's CPUs... */
     static uint8_t skew_mask[SKEW_CPUS];    /* ...as a mask */
@@ -1205,6 +1299,18 @@ int main(int argc, char **argv)
                                 "and below 100%%, like 50%% (got '%s')\n", argv[i]);
                 return 1;
             }
+        } else if (strcmp(argv[i], "--skew-keep") == 0 && i + 1 < argc) {
+            if (parse_count(argv[++i], SKEW_CPUS, &skew_keep) < 0) {
+                fprintf(stderr, "Error: --skew-keep takes a number of the server's CPUs, "
+                                "1 or more (got '%s')\n", argv[i]);
+                return 1;
+            }
+        } else if (strcmp(argv[i], "--skew-active") == 0 && i + 1 < argc) {
+            if (parse_count(argv[++i], INT_MAX, &skew_active) < 0) {
+                fprintf(stderr, "Error: --skew-active takes a number of connections, "
+                                "1 or more (got '%s')\n", argv[i]);
+                return 1;
+            }
         } else if (strcmp(argv[i], "--skew-settle") == 0 && i + 1 < argc) {
             skew_settle_sec = parse_duration(argv[++i]);
             skew_settle_set = 1;
@@ -1232,7 +1338,8 @@ int main(int argc, char **argv)
                             "[--warmup-max <duration>] [--settle <duration>] "
                             "[--ramp-p99 <latency> [--ramp <conns>] [--ramp-step x2|+<n>] [--ramp-tries <n>]] "
                             "[--idle <conns>|<n>%%] [--ramp <conns> --ramp-up <duration>] "
-                            "[--skew <n>%% [--skew-settle <duration>] [--skew-cpus <list>]] "
+                            "[--skew <n>%%|--skew-keep <n> [--skew-active <n>] [--skew-settle <duration>] "
+                            "[--skew-cpus <list>]] "
                             "[--version]\n");
             return 1;
         }
@@ -1416,21 +1523,37 @@ int main(int argc, char **argv)
 
     /* --skew: a closed loop, each connection kept for as long as the server
        keeps it, so that it stays with the server thread it was placed on */
-    if (skew_settle_set && !(skew_pct > 0)) {
-        fprintf(stderr, "Error: --skew-settle needs --skew\n");
+    if (skew_pct > 0 && skew_keep > 0) {
+        fprintf(stderr, "Error: --skew and --skew-keep cannot be combined: one quiets a share "
+                        "of the server's CPUs, the other keeps a number of them\n");
         return 1;
     }
-    if (skew_cpus && !(skew_pct > 0)) {
-        fprintf(stderr, "Error: --skew-cpus needs --skew\n");
+    const int skew_on = skew_pct > 0 || skew_keep > 0;
+    const char *skew_flag = skew_keep > 0 ? "--skew-keep" : "--skew";
+    if (skew_settle_set && !skew_on) {
+        fprintf(stderr, "Error: --skew-settle needs --skew or --skew-keep\n");
         return 1;
     }
-    if (skew_pct > 0) {
+    if (skew_cpus && !skew_on) {
+        fprintf(stderr, "Error: --skew-cpus needs --skew or --skew-keep\n");
+        return 1;
+    }
+    if (skew_active && !skew_on) {
+        fprintf(stderr, "Error: --skew-active needs --skew or --skew-keep\n");
+        return 1;
+    }
+    if (skew_on) {
         const char *other = rate > 0 ? "--rate" : idle_set ? "--idle"
                           : ramp.p99_us ? "--ramp-p99" : ramp_up_set ? "--ramp-up"
                           : ws_mode ? "--ws" : tui_mode ? "--tui"
                           : requests_per_conn > 0 ? "-r" : NULL;
         if (other) {
-            fprintf(stderr, "Error: --skew cannot be combined with %s\n", other);
+            fprintf(stderr, "Error: %s cannot be combined with %s\n", skew_flag, other);
+            return 1;
+        }
+        if (skew_active >= num_connections) {
+            fprintf(stderr, "Error: --skew-active (%d) must be below -c (%d)\n",
+                    skew_active, num_connections);
             return 1;
         }
         if (skew_settle_sec < 0) {
@@ -1601,20 +1724,20 @@ int main(int argc, char **argv)
     /* --skew reads which CPU answered each connection, which only means the
        server's CPU over loopback: the kernel takes a packet in on the CPU that
        sent it, unless Receive Packet Steering moves it */
-    if (skew_pct > 0) {
+    if (skew_on) {
         char mask[128];
         if (tls) {
-            fprintf(stderr, "Error: --skew takes http:// only\n");
+            fprintf(stderr, "Error: %s takes http:// only\n", skew_flag);
             return 1;
         }
         if (!is_local_address(&addr)) {
-            fprintf(stderr, "Error: --skew needs the server on this host, reached over "
-                            "loopback; %s is not one of its addresses\n", host);
+            fprintf(stderr, "Error: %s needs the server on this host, reached over "
+                            "loopback; %s is not one of its addresses\n", skew_flag, host);
             return 1;
         }
         if (lo_rps_on(mask, sizeof(mask))) {
-            fprintf(stderr, "Error: --skew can't tell which CPU answers: Receive Packet "
-                            "Steering is on for lo (rps_cpus %s)\n", mask);
+            fprintf(stderr, "Error: %s can't tell which CPU answers: Receive Packet "
+                            "Steering is on for lo (rps_cpus %s)\n", skew_flag, mask);
             return 1;
         }
     }
@@ -1685,7 +1808,7 @@ int main(int argc, char **argv)
             printf("  Templates: %d\n", num_templates);
         printf("  Expected:  %d\n", expected_status);
         printf("  Duration:  %ds%s\n", duration_sec, ramp.p99_us ? " per step"
-                                                  : skew_pct > 0 ? " each, even then skewed" : "");
+                                                  : skew_on ? " each, even then skewed" : "");
         if (addr_span > 1) {
             char first[INET_ADDRSTRLEN], last[INET_ADDRSTRLEN];
             inet_ntop(AF_INET, &addrs[0].sin_addr, first, sizeof(first));
@@ -1702,8 +1825,8 @@ int main(int argc, char **argv)
             timeline_print_plan(&tl);
         if (ramp.p99_us)
             ramp_print_plan(ramp.start, ramp.factor, ramp.increment, ramp.p99_us);
-        if (skew_pct > 0)
-            skew_print_plan(skew_pct, skew_settle_sec, skew_cpus);
+        if (skew_on)
+            skew_print_plan(skew_pct, skew_keep, skew_active, skew_settle_sec, skew_cpus);
         printf("\n");
     }
 
@@ -1770,7 +1893,7 @@ int main(int argc, char **argv)
         ctxs[i].slot_ns           = slot_ns;
         ctxs[i].slot_base_ns      = epoch_ns + (uint64_t)(slot_ns * (i / (double)num_threads));
         ctxs[i].spread_slots      = ramp.p99_us && interval_ns > 0;
-        ctxs[i].skew_looks        = skew_pct > 0 ? SKEW_LOOKS : 0;
+        ctxs[i].skew_looks        = skew_on ? SKEW_LOOKS : 0;
         ctxs[i].conn_target       = ramp.p99_us ? ramp_share(ramp.start, num_threads, i)
                                                 : ctxs[i].ramp_floor;
         active_offset += active;
@@ -1790,8 +1913,8 @@ int main(int argc, char **argv)
     double report_rate = rate;   /* what the reported window was offered */
     uint64_t *rps_history = NULL;
     ramp_result_t ramp_res = {0};
-    skew_result_t skew = { .share_pct = skew_pct, .settle_sec = skew_settle_sec,
-                           .server_cpus = skew_cpus };
+    skew_result_t skew = { .share_pct = skew_pct, .keep = skew_keep, .active = skew_active,
+                           .settle_sec = skew_settle_sec, .server_cpus = skew_cpus };
 
     if (ramp.p99_us) {
         /* Each window's merged stats land in total or alt, in turns */
@@ -1863,7 +1986,7 @@ int main(int argc, char **argv)
 
     /* --skew: the even window, then the readings and the quiet connections;
        the window below is the skewed one */
-    if (skew_pct > 0 && g_running &&
+    if (skew_on && g_running &&
         run_skew(ctxs, num_threads, duration_sec, skew_cpus ? skew_mask : NULL, &skew) < 0 &&
         g_running) {
         g_running = 0;
@@ -1910,7 +2033,7 @@ int main(int argc, char **argv)
        second window the way it marks its first */
     if (rate > 0)
         fprintf(stderr, "gcannon: warmup done, measuring for %ds\n", duration_sec);
-    if (skew_pct > 0)
+    if (skew_on)
         fprintf(stderr, "gcannon: skewed window open\n");
 
     struct timespec start_time;
@@ -1963,7 +2086,7 @@ int main(int argc, char **argv)
        wrapper samples now excludes the teardown (a million closes) below */
     if (rate > 0)
         fprintf(stderr, "gcannon: measurement done\n");
-    if (skew_pct > 0 && g_running)
+    if (skew_on && g_running)
         fprintf(stderr, "gcannon: skewed window closed\n");
     g_running = 0;
 
@@ -2034,9 +2157,10 @@ int main(int argc, char **argv)
     for (int i = 0; i < num_threads; i++) {
         stats_merge(&total, &ctxs[i].worker.stats);
         skew.quiet_closed += ctxs[i].worker.quiet_closed;
+        skew.busy_closed  += ctxs[i].worker.busy_closed;
         worker_destroy(&ctxs[i].worker);
     }
-    if (skew_pct > 0 && skew.even_rps > 0 && elapsed > 0)
+    if (skew_on && skew.even_rps > 0 && elapsed > 0)
         skew.ratio = total.responses / elapsed / skew.even_rps;
 
 report:
@@ -2069,7 +2193,7 @@ report:
                          pipeline_depth, duration_sec, report_rate,
                          ramp.p99_us ? &ramp_res : NULL,
                          timeline_on ? &tl : NULL,
-                         skew_pct > 0 ? &skew : NULL);
+                         skew_on ? &skew : NULL);
     } else if (tui_mode) {
         tui_print_results(&total, elapsed, num_templates, expected_status,
                           hist_buckets, prev_runs, num_prev, &current_record,
@@ -2081,7 +2205,7 @@ report:
                                        ramp.p99_us ? report_conns : num_active);
         if (ramp.p99_us) ramp_print_result(&ramp_res);
         if (timeline_on) timeline_print_result(&tl);
-        if (skew_pct > 0) skew_print_result(&skew);
+        if (skew_on) skew_print_result(&skew);
     }
 
     /* Check for unexpected status codes (exit code) */

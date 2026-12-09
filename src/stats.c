@@ -787,11 +787,20 @@ static void timeline_print_json(const timeline_t *t)
 
 /* ── --skew ────────────────────────────────────────────────────────── */
 
-void skew_print_plan(const double share_pct, const int settle_sec, const char *server_cpus)
+void skew_print_plan(const double share_pct, const int keep, const int active,
+                     const int settle_sec, const char *server_cpus)
 {
-    printf("  Skew:      a window with every connection busy, then the connections of "
-           "%g%% of the server's CPUs go quiet, and %ds later the window again\n",
-           share_pct, settle_sec);
+    if (keep > 0)
+        printf("  Skew:      a window with every connection busy, then the connections of all "
+               "but %d of the server's CPUs go quiet, and %ds later the window again\n",
+               keep, settle_sec);
+    else
+        printf("  Skew:      a window with every connection busy, then the connections of "
+               "%g%% of the server's CPUs go quiet, and %ds later the window again\n",
+               share_pct, settle_sec);
+    if (active > 0)
+        printf("             %d connections stay busy, spread over the CPUs that keep their load\n",
+               active);
     if (server_cpus)
         printf("             the server's CPUs: %s (readings that name others are left out)\n",
                server_cpus);
@@ -805,24 +814,33 @@ void skew_print_result(const skew_result_t *r)
     printf("  Skew:       %d of %d server CPUs quiet: %d of %d connections",
            r->cpus_quiet, r->cpus, r->conns_quiet, r->conns);
     if (r->conns_unplaced)
-        printf(" (%d not placed, kept busy)", r->conns_unplaced);
+        printf(" (%d of them not placed)", r->conns_unplaced);
     printf("\n              CPU readings agree %.0f%%; %lu quiet connection%s closed by "
-           "the server\n", 100.0 * r->agreement, r->quiet_closed, plural(r->quiet_closed));
+           "the server", 100.0 * r->agreement, r->quiet_closed, plural(r->quiet_closed));
+    if (r->busy_closed)
+        printf(", and %lu busy one%s, not reopened", r->busy_closed, plural(r->busy_closed));
+    printf("\n");
     printf("              even %s req/s (p99 %s), skewed %.2f of it\n", even, p99, r->ratio);
 }
 
 static void skew_print_json(const skew_result_t *r)
 {
-    printf(",\n  \"skew\": {\"share_pct\": %g, \"settle_sec\": %d, \"looks\": %d, ",
-           r->share_pct, r->settle_sec, r->looks);
+    printf(",\n  \"skew\": {");
+    if (r->keep > 0)
+        printf("\"keep\": %d, ", r->keep);
+    else
+        printf("\"share_pct\": %g, ", r->share_pct);
+    if (r->active > 0)
+        printf("\"active\": %d, ", r->active);
+    printf("\"settle_sec\": %d, \"looks\": %d, ", r->settle_sec, r->looks);
     if (r->server_cpus)
         printf("\"server_cpus\": \"%s\", ", r->server_cpus);
     printf("\"agreement\": %.4f, \"cpus\": %d, \"cpus_quiet\": %d, \"connections\": %d, "
            "\"connections_quiet\": %d, \"connections_unplaced\": %d, "
-           "\"quiet_closed_by_server\": %lu,\n"
+           "\"quiet_closed_by_server\": %lu, \"busy_closed_by_server\": %lu,\n"
            "    \"even\": {\"sec\": %.3f, \"rps\": %.2f, \"p50_us\": %lu, \"p99_us\": %lu}, "
            "\"ratio\": %.4f}",
            r->agreement, r->cpus, r->cpus_quiet,
-           r->conns, r->conns_quiet, r->conns_unplaced, r->quiet_closed,
+           r->conns, r->conns_quiet, r->conns_unplaced, r->quiet_closed, r->busy_closed,
            r->even_sec, r->even_rps, r->even_p50_us, r->even_p99_us, r->ratio);
 }
