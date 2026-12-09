@@ -7,10 +7,13 @@
 #                  found, a connection's readings all name the same one, half of
 #                  them go quiet with every connection they serve, and the rest
 #                  carry the second window
-#   report         the plan in the banner, and the Skew lines after the results
+#   report         the plan in the banner, the Skew lines after the results, and
+#                  the marks on stderr at the edges of both windows
 #   kept closed    quiet connections the server closes are counted, and never
 #                  reopened; the busy ones keep going
 #   one loop       a server on one CPU has nothing to skew: none goes quiet
+#   server CPUs    --skew-cpus names the server's CPUs: readings that name
+#                  others are left out, so naming the wrong ones places nothing
 #   arg errors     a bad --skew or --skew-settle, and the options --skew refuses
 #   no flags       without it, no skew lines or keys appear
 #
@@ -74,8 +77,8 @@ run_json() {
     rc=$?
 }
 
-# check <name> <expression>: d is the whole object, s its skew block, n the
-# server's processes
+# check <name> <expression> [arg]: d is the whole object, s its skew block, n the
+# server's processes, sys.argv[4] the optional argument
 check() {
     local shown
     if (( rc == 0 )) && shown="$(python3 -I -c '
@@ -84,7 +87,7 @@ d = json.load(open(sys.argv[1])); s = d.get("skew", {}); n = int(sys.argv[3])
 if not eval(sys.argv[2]): sys.exit(1)
 print("cpus=%s quiet=%s conns=%s/%s agree=%.2f even=%.0f ratio=%.2f closed=%s" % (
     s["cpus"], s["cpus_quiet"], s["connections_quiet"], s["connections"], s["agreement"],
-    s["even"]["rps"], s["ratio"], s["quiet_closed_by_server"]))' "$TMP/run.json" "$2" "$NPROC")"; then
+    s["even"]["rps"], s["ratio"], s["quiet_closed_by_server"]))' "$TMP/run.json" "$2" "$NPROC" "${3:-}")"; then
         pass "$1" "$shown"
     else
         fail "$1" "rc=$rc $(head -c 400 "$TMP/run.json" | tr '\n' ' ') $(tail -1 "$TMP/run.err")"
@@ -109,7 +112,9 @@ else
            --skew-settle 0 2>&1)"
     if grep -qF "Skew:      a window with every connection busy" <<<"$out" &&
        grep -qE "Skew:       $((NPROC / 2)) of $NPROC server CPUs quiet: [0-9]+ of 64 connections" <<<"$out" &&
-       grep -qE "even .* req/s \(p99 .*\), skewed [0-9.]+ of it" <<<"$out"; then
+       grep -qE "even .* req/s \(p99 .*\), skewed [0-9.]+ of it" <<<"$out" &&
+       [[ "$(grep -E '^gcannon: (even|skewed) window (open|closed)$' <<<"$out" | tr '\n' ' ')" == \
+          "gcannon: even window open gcannon: even window closed gcannon: skewed window open gcannon: skewed window closed " ]]; then
         pass "report" "$(grep -E 'Skew: +[0-9]' <<<"$out" | sed 's/^ *//')"
     else
         fail "report" "$(grep -E 'Skew|even' <<<"$out" | tr '\n' ' ')"
@@ -120,6 +125,25 @@ else
     start_server closer --procs 4 --idle-timeout 1
     run_json "http://127.0.0.1:$PORT/" -c 64 -t 2 -d 2s --skew 50% --skew-settle 2s
     check "kept closed" 's["connections_quiet"]>0 and s["quiet_closed_by_server"]==s["connections_quiet"] and d["reconnects"]==0 and d["errors"]["read"]==0 and d["rps"]>0'
+    stop_server
+fi
+
+# ── server CPUs: with --skew-cpus, readings that name other CPUs are left out ──
+if (( NCPU < 2 )); then
+    echo "    skip  server CPUs: needs 2 CPUs"
+else
+    start_server srvcpus --procs 2
+    cpus="$(awk '/^PORT /{print $4; exit}' "$TMP/srvcpus.out")"
+    run_json "http://127.0.0.1:$PORT/" -c 16 -t 2 -d 1s --skew 50% --skew-settle 0 --skew-cpus "$cpus"
+    check "server CPUs" 's["server_cpus"]==sys.argv[4] and s["cpus"]==n and s["cpus_quiet"]==n//2 and s["connections_quiet"]>0' "$cpus"
+    other="$(python3 -c 'import os,sys; c=set(map(int,sys.argv[1].split(","))); print(next(x for x in range(4096) if x not in c))' "$cpus")"
+    out="$(HOME="$TMP" "$GCANNON" "http://127.0.0.1:$PORT/" -c 16 -t 2 -d 1s --skew 50% --skew-settle 0 \
+           --skew-cpus "$other" 2>&1)"; rcx=$?
+    if (( rcx != 0 )) && grep -qF "no reading placed a connection on a CPU" <<<"$out"; then
+        pass "other CPUs" "--skew-cpus $other: $(grep -F Error <<<"$out")"
+    else
+        fail "other CPUs" "rc=$rcx $(grep -E 'Error|Skew: +[0-9]' <<<"$out" | tr '\n' ' ')"
+    fi
     stop_server
 fi
 
@@ -154,6 +178,12 @@ check_err "skew with --tui"   "--skew cannot be combined with --tui"      "$U" -
 check_err "skew with p99"     "--skew cannot be combined with --ramp-p99" "$U" -c 8 -t 2 -d 1s --skew 50% --ramp-p99 5ms
 check_err "skew with ramp-up" "--skew cannot be combined with --ramp-up"  "$U" -c 8 -t 2 -d 2s --skew 50% --ramp 4 --ramp-up 1s
 check_err "skew over https"   "--skew takes http:// only"                 "https://127.0.0.1:1/" -c 8 -t 2 -d 1s --skew 50%
+check_err "cpus alone"        "--skew-cpus needs --skew"                  "$U" -c 8 -t 2 -d 1s --skew-cpus 0-3
+check_err "cpus not a list"   "--skew-cpus takes the server's CPUs"       "$U" -c 8 -t 2 -d 1s --skew 50% --skew-cpus abc
+check_err "cpus backwards"    "--skew-cpus takes the server's CPUs"       "$U" -c 8 -t 2 -d 1s --skew 50% --skew-cpus 3-1
+check_err "cpus empty item"   "--skew-cpus takes the server's CPUs"       "$U" -c 8 -t 2 -d 1s --skew 50% --skew-cpus 0,,2
+check_err "cpus negative"     "--skew-cpus takes the server's CPUs"       "$U" -c 8 -t 2 -d 1s --skew 50% --skew-cpus -1
+check_err "cpus too high"     "--skew-cpus takes the server's CPUs"       "$U" -c 8 -t 2 -d 1s --skew 50% --skew-cpus 4096
 check_err "skew off host"     "needs the server on this host"             "http://192.0.2.1:80/" -c 8 -t 2 -d 1s --skew 50%
 
 # ── nothing changes without it ──

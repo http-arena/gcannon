@@ -175,6 +175,7 @@ typedef struct ramp_result {
 typedef struct skew_result {
     double   share_pct;        /* --skew: of the server's CPUs, those that go quiet */
     int      settle_sec;       /* --skew-settle */
+    const char *server_cpus;   /* --skew-cpus, NULL if not given */
     int      looks;            /* readings of the CPU that answers each connection */
     double   agreement;        /* readings naming a connection's usual CPU, of all */
     int      cpus;             /* server CPUs that answer connections */
@@ -230,5 +231,5 @@ void timeline_print_row(FILE *out, const timeline_row_t *row, int has_idle);
 void timeline_print_result(const timeline_t *r);
 
 /* --skew: the plan for the banner, and what came of it after the results */
-void skew_print_plan(double share_pct, int settle_sec);
+void skew_print_plan(double share_pct, int settle_sec, const char *server_cpus);
 void skew_print_result(const skew_result_t *r);

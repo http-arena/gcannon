@@ -67,6 +67,7 @@ gcannon http://localhost:8080 --raw get.raw,post.raw -c 256 -t 4 -d 5s
 | `--ramp-up` | | Open the connections beyond `--ramp` evenly over this long, inside the measured window (`2m`). Needs `--ramp` |
 | `--skew` | | After a window with every connection busy, quiet the connections of this share of the server's CPUs (`50%`) and measure again. The server must be on this host. See [Uneven load](#uneven-load-over-the-servers-cpus---skew) |
 | `--skew-settle` | 10s | How long after the connections go quiet the second window opens (with `--skew`) |
+| `--skew-cpus` | all | The server's CPUs, as a list like `0-31,64-95` (with `--skew`): readings of the CPU that answered a connection that name any other are left out |
 | `--version` | | Print the version and exit |
 | `--clear-history` | | Clear saved run history and exit |
 
@@ -307,8 +308,9 @@ A server holds far more connections than it serves at once, and has to shed the 
 
 ```bash
 # 8192 connections. After 5 s, a 10 s window with all of them busy; then the
-# connections of half the server's CPUs go quiet, and 10 s later a second window
-gcannon http://127.0.0.1:8080/ -c 8192 -t 64 -d 10s --settle 5s --skew 50%
+# connections of half the server's CPUs (0-31 and 64-95) go quiet, and 10 s
+# later a second window
+gcannon http://127.0.0.1:8080/ -c 8192 -t 64 -d 10s --settle 5s --skew 50% --skew-cpus 0-31,64-95
 ```
 
 Many servers run one event loop per CPU and keep a connection on the loop that accepted it. An even load keeps every loop busy. When it isn't even, a loop whose connections have gone quiet can't take work from one that still has some, and its CPU sits idle. `--skew` makes the load uneven on purpose and measures what that costs. Against `tests/skew_server.py --procs 4` (one process pinned to each of four CPUs, two cores' worth), `-c 64 -t 2 -d 2s --skew 50% --skew-settle 1s`:
@@ -325,6 +327,8 @@ Many servers run one event loop per CPU and keep a connection on the loop that a
 - **Some connections stay busy anyway**: one with no reading, one reopened during the readings, and those on a CPU with under a quarter of the median CPU's connections, which is a stray reading rather than a CPU of the server's.
 - **The server may close the quiet ones.** gcannon counts them and never reopens one, since a new connection could land on any thread. The busy ones are reopened as usual.
 - **The server has to be on this host,** reached over loopback, with Receive Packet Steering off for `lo` (`/sys/class/net/lo/queues/rx-0/rps_cpus` all zeros, the default). Otherwise the readings would name the wrong CPU, so gcannon refuses to run.
+- **`--skew-cpus <list>` names the server's CPUs** (`0-31,64-95`), when it has CPUs of its own. A reading can name one of gcannon's CPUs: a response the kernel sent while it was handling one of gcannon's packets there, such as an ACK that let it go. With the list, readings that name any other CPU are left out. Without it, every reading counts.
+- **stderr marks both windows**: `gcannon: even window open`, `gcannon: even window closed`, then `gcannon: skew: ...` once the connections have gone quiet, and `gcannon: skewed window open` and `gcannon: skewed window closed`, so that a wrapper can read the server's own counters, its CPU say, over exactly each window.
 - `--json` adds a `skew` block: the CPUs found and made quiet, the connections made quiet and those not placed, how often the readings agreed, the first window's rate and latency, and `ratio`, the second window's rate over the first's.
 
 `--skew` can't be combined with `--rate`, `--idle`, `--ramp-p99`, `--ramp-up`, `--ws`, `--tui`, `-r` or `https://`.
