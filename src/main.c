@@ -796,6 +796,42 @@ static int parse_skew(const char *s, double *pct)
     return 0;
 }
 
+/* "0-31,64-95": CPU numbers and ranges, comma-separated, into mask (SKEW_CPUS
+   of them). -1 when it isn't one. */
+static int parse_cpu_list(const char *s, uint8_t *mask)
+{
+    memset(mask, 0, SKEW_CPUS);
+    const char *p = s;
+    for (;;) {
+        char *end;
+        if (*p < '0' || *p > '9')
+            return -1;
+        errno = 0;
+        const long a = strtol(p, &end, 10);
+        if (errno || a >= SKEW_CPUS)
+            return -1;
+        long b = a;
+        p = end;
+        if (*p == '-') {
+            const char *q = p + 1;
+            if (*q < '0' || *q > '9')
+                return -1;
+            errno = 0;
+            b = strtol(q, &end, 10);
+            if (errno || b < a || b >= SKEW_CPUS)
+                return -1;
+            p = end;
+        }
+        for (long c = a; c <= b; c++)
+            mask[c] = 1;
+        if (*p == '\0')
+            return 0;
+        if (*p != ',')
+            return -1;
+        p++;
+    }
+}
+
 /* Whether addr is one of this host's own: binding to it works only then */
 static int is_local_address(const struct sockaddr_in *addr)
 {
@@ -848,8 +884,9 @@ static int core_of(const int cpu)
 
 /* The CPU a connection's readings name most often (the lowest on a tie), with
    how many name it (hits) and how many it has (valid); -1 if it has none, or
-   was reopened between them */
-static int skew_mode(const int16_t *row, int *hits, int *valid)
+   was reopened between them. With --skew-cpus, a reading that names another
+   CPU than the server's is left out. */
+static int skew_mode(const int16_t *row, const uint8_t *server_cpus, int *hits, int *valid)
 {
     int mode = -1;
     *hits = *valid = 0;
@@ -858,7 +895,7 @@ static int skew_mode(const int16_t *row, int *hits, int *valid)
             *hits = *valid = 0;
             return -1;
         }
-        if (row[k] < 0)
+        if (row[k] < 0 || (server_cpus && (row[k] >= SKEW_CPUS || !server_cpus[row[k]])))
             continue;
         (*valid)++;
         int n = 0;
@@ -898,7 +935,7 @@ static int cmp_int(const void *a, const void *b)
  * caller measures the skewed window. Returns 0, or -1 when Ctrl-C came, or the
  * even window had no responses, or no reading placed a connection anywhere. */
 static int run_skew(thread_ctx_t *ctxs, const int num_threads, const int window_sec,
-                    skew_result_t *res)
+                    const uint8_t *server_cpus, skew_result_t *res)
 {
     worker_stats_t *even = calloc(1, sizeof(*even));
     if (!even) {
@@ -971,7 +1008,7 @@ static int run_skew(thread_ctx_t *ctxs, const int num_threads, const int window_
         const worker_t *w = &ctxs[t].worker;
         for (int i = 0; i < w->num_active; i++, j++) {
             int hits, valid;
-            int cpu = skew_mode(&w->look_cpu[(size_t)i * SKEW_LOOKS], &hits, &valid);
+            int cpu = skew_mode(&w->look_cpu[(size_t)i * SKEW_LOOKS], server_cpus, &hits, &valid);
             if (cpu >= SKEW_CPUS) cpu = -1;   /* past what is counted: not placed */
             place[j] = (int16_t)cpu;
             if (cpu < 0) continue;
@@ -1070,6 +1107,8 @@ int main(int argc, char **argv)
     int idle_set = 0;
     double skew_pct = 0;                    /* --skew: of the server's CPUs, those quieted */
     int skew_settle_sec = 10, skew_settle_set = 0;   /* --skew-settle */
+    const char *skew_cpus = NULL;           /* --skew-cpus: the server's CPUs... */
+    static uint8_t skew_mask[SKEW_CPUS];    /* ...as a mask */
     const char *ws_message = "hello";
     const char *url = NULL;
     const char *raw_files = NULL;
@@ -1169,6 +1208,13 @@ int main(int argc, char **argv)
         } else if (strcmp(argv[i], "--skew-settle") == 0 && i + 1 < argc) {
             skew_settle_sec = parse_duration(argv[++i]);
             skew_settle_set = 1;
+        } else if (strcmp(argv[i], "--skew-cpus") == 0 && i + 1 < argc) {
+            if (parse_cpu_list(argv[++i], skew_mask) < 0) {
+                fprintf(stderr, "Error: --skew-cpus takes the server's CPUs as a list like "
+                                "0-31,64-95 (got '%s')\n", argv[i]);
+                return 1;
+            }
+            skew_cpus = argv[i];
         } else if (strcmp(argv[i], "--version") == 0) {
             printf("gcannon %s\n", GCANNON_VERSION);
             return 0;
@@ -1186,7 +1232,7 @@ int main(int argc, char **argv)
                             "[--warmup-max <duration>] [--settle <duration>] "
                             "[--ramp-p99 <latency> [--ramp <conns>] [--ramp-step x2|+<n>] [--ramp-tries <n>]] "
                             "[--idle <conns>|<n>%%] [--ramp <conns> --ramp-up <duration>] "
-                            "[--skew <n>%% [--skew-settle <duration>]] "
+                            "[--skew <n>%% [--skew-settle <duration>] [--skew-cpus <list>]] "
                             "[--version]\n");
             return 1;
         }
@@ -1372,6 +1418,10 @@ int main(int argc, char **argv)
        keeps it, so that it stays with the server thread it was placed on */
     if (skew_settle_set && !(skew_pct > 0)) {
         fprintf(stderr, "Error: --skew-settle needs --skew\n");
+        return 1;
+    }
+    if (skew_cpus && !(skew_pct > 0)) {
+        fprintf(stderr, "Error: --skew-cpus needs --skew\n");
         return 1;
     }
     if (skew_pct > 0) {
@@ -1653,7 +1703,7 @@ int main(int argc, char **argv)
         if (ramp.p99_us)
             ramp_print_plan(ramp.start, ramp.factor, ramp.increment, ramp.p99_us);
         if (skew_pct > 0)
-            skew_print_plan(skew_pct, skew_settle_sec);
+            skew_print_plan(skew_pct, skew_settle_sec, skew_cpus);
         printf("\n");
     }
 
@@ -1740,7 +1790,8 @@ int main(int argc, char **argv)
     double report_rate = rate;   /* what the reported window was offered */
     uint64_t *rps_history = NULL;
     ramp_result_t ramp_res = {0};
-    skew_result_t skew = { .share_pct = skew_pct, .settle_sec = skew_settle_sec };
+    skew_result_t skew = { .share_pct = skew_pct, .settle_sec = skew_settle_sec,
+                           .server_cpus = skew_cpus };
 
     if (ramp.p99_us) {
         /* Each window's merged stats land in total or alt, in turns */
@@ -1813,7 +1864,8 @@ int main(int argc, char **argv)
     /* --skew: the even window, then the readings and the quiet connections;
        the window below is the skewed one */
     if (skew_pct > 0 && g_running &&
-        run_skew(ctxs, num_threads, duration_sec, &skew) < 0 && g_running) {
+        run_skew(ctxs, num_threads, duration_sec, skew_cpus ? skew_mask : NULL, &skew) < 0 &&
+        g_running) {
         g_running = 0;
         for (int i = 0; i < num_threads; i++) {
             pthread_join(threads[i], NULL);
@@ -1854,9 +1906,12 @@ int main(int argc, char **argv)
     }
 
     /* --rate: a line a wrapper can wait on to sample anything else (a
-       server's CPU, say) over exactly the measured window */
+       server's CPU, say) over exactly the measured window; --skew marks its
+       second window the way it marks its first */
     if (rate > 0)
         fprintf(stderr, "gcannon: warmup done, measuring for %ds\n", duration_sec);
+    if (skew_pct > 0)
+        fprintf(stderr, "gcannon: skewed window open\n");
 
     struct timespec start_time;
     clock_gettime(CLOCK_MONOTONIC, &start_time);
@@ -1908,6 +1963,8 @@ int main(int argc, char **argv)
        wrapper samples now excludes the teardown (a million closes) below */
     if (rate > 0)
         fprintf(stderr, "gcannon: measurement done\n");
+    if (skew_pct > 0 && g_running)
+        fprintf(stderr, "gcannon: skewed window closed\n");
     g_running = 0;
 
     /* Join threads */
