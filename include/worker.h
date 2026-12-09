@@ -14,7 +14,8 @@
 
 typedef enum { CONN_CONNECTING, CONN_TLS_HANDSHAKE, CONN_WS_UPGRADING, CONN_ACTIVE,
                CONN_CLOSED,
-               CONN_PARKED /* --idle: its one request is answered, and it is left alone */
+               CONN_PARKED /* left alone: --idle's once its one request is answered,
+                              --skew's once quieted. Nothing is sent on it again */
              } conn_state_t;
 
 struct ssl_st;
@@ -80,6 +81,8 @@ enum {
     CTL_SNAPSHOT = 1 << 1,  /* --ramp-p99: copy them to snap, the step's window closed */
     CTL_GROW     = 1 << 2,  /* --ramp-p99: open connections up to conn_target_next */
     CTL_RAMP     = 1 << 3,  /* --ramp-up/--idle: start opening the rest */
+    CTL_LOOK     = 1 << 4,  /* --skew: note the CPU that last answered each connection */
+    CTL_QUIET    = 1 << 5,  /* --skew: park the connections main marked in quiet */
 };
 
 /* --ramp-up with --rate: a connection free for the next due request. Stale
@@ -209,6 +212,21 @@ typedef struct worker {
     int                       free_cap;
     int                       free_head;
     int                       free_len;
+
+    /* --skew: skew_looks readings per active connection of the CPU that last
+       answered it (look_cpu, row i), taken at CTL_LOOK into column look_next:
+       -1 when it answered nothing since the last reading, -2 once it has been
+       reopened since the first (it is no longer where it was). look_resp and
+       look_gen are its response count and generation at the last reading.
+       quiet is main's choice for each, applied at CTL_QUIET; quiet_closed
+       counts the parked ones the server closed since. NULL/0 without --skew. */
+    int                       skew_looks;
+    int                       look_next;
+    int16_t                  *look_cpu;
+    int                      *look_resp;
+    uint16_t                 *look_gen;
+    uint8_t                  *quiet;
+    uint64_t                  quiet_closed;
 } worker_t;
 
 /* Initialize worker (must be called from worker thread for SINGLE_ISSUER) */
@@ -227,7 +245,7 @@ void worker_init(worker_t *w, int id,
                  int num_active, int active_offset, int total_active,
                  int ramp_floor, uint64_t ramp_up_ns, double ramp_frac,
                  uint64_t slot_ns, uint64_t slot_base_ns, int spread_slots,
-                 volatile int *running);
+                 int skew_looks, volatile int *running);
 
 /* Main event loop — blocks until *running == 0 */
 void worker_loop(worker_t *w);
