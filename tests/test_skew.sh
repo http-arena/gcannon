@@ -11,6 +11,8 @@
 #                  the marks on stderr at the edges of both windows
 #   kept closed    quiet connections the server closes are counted, and never
 #                  reopened; the busy ones keep going
+#   busy closed    after the skew no connection is opened: busy ones the
+#                  server closes are counted and gone, none reopened
 #   keep           --skew-keep 2: two of the server's four CPUs keep their load
 #   active         --skew-active 20: exactly 20 connections stay busy, all on
 #                  the CPUs kept; more than those CPUs hold fails the run
@@ -141,7 +143,13 @@ else
     # ── kept closed: the server closes the quiet ones, and they stay closed ──
     start_server closer --procs 4 --idle-timeout 1
     run_json "http://127.0.0.1:$PORT/" -c 64 -t 2 -d 2s --skew 50% --skew-settle 2s
-    check "kept closed" 's["connections_quiet"]>0 and s["quiet_closed_by_server"]==s["connections_quiet"] and d["reconnects"]==0 and d["errors"]["read"]==0 and d["rps"]>0'
+    check "kept closed" 's["connections_quiet"]>0 and s["quiet_closed_by_server"]==s["connections_quiet"] and s["busy_closed_by_server"]==0 and d["reconnects"]==0 and d["errors"]["read"]==0 and d["rps"]>0'
+    stop_server
+
+    # ── busy closed: the server closes every connection after 5,000 answers ──
+    start_server capped --procs 4 --max-requests 5000
+    run_json "http://127.0.0.1:$PORT/" -c 64 -t 2 -d 2s --skew-keep 2 --skew-settle 1s
+    check "busy closed" 's["busy_closed_by_server"]>0 and s["busy_closed_by_server"]<=s["connections"]-s["connections_quiet"] and d["reconnects"]==0'
     stop_server
 fi
 

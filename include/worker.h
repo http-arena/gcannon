@@ -218,8 +218,9 @@ typedef struct worker {
        -1 when it answered nothing since the last reading, -2 once it has been
        reopened since the first (it is no longer where it was). look_resp and
        look_gen are its response count and generation at the last reading.
-       quiet is main's choice for each, applied at CTL_QUIET; quiet_closed
-       counts the parked ones the server closed since. NULL/0 without --skew. */
+       quiet is main's choice for each, applied at CTL_QUIET, after which
+       skewed is set and no connection is opened again: quiet_closed and
+       busy_closed count those the server closed since. NULL/0 without --skew. */
     int                       skew_looks;
     int                       look_next;
     int16_t                  *look_cpu;
@@ -227,6 +228,8 @@ typedef struct worker {
     uint16_t                 *look_gen;
     uint8_t                  *quiet;
     uint64_t                  quiet_closed;
+    uint64_t                  busy_closed;
+    int                       skewed;
 } worker_t;
 
 /* Initialize worker (must be called from worker thread for SINGLE_ISSUER) */

@@ -186,6 +186,7 @@ typedef struct skew_result {
     int      conns_quiet;      /* ...that went quiet */
     int      conns_unplaced;   /* ...with no reading, a stray one, or reopened: quiet too */
     uint64_t quiet_closed;     /* quiet ones the server closed */
+    uint64_t busy_closed;      /* busy ones the server closed, not reopened either */
     double   even_sec, even_rps;
     uint64_t even_p50_us, even_p99_us;
     double   ratio;            /* skewed req/s over even req/s */

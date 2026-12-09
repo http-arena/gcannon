@@ -2157,6 +2157,7 @@ int main(int argc, char **argv)
     for (int i = 0; i < num_threads; i++) {
         stats_merge(&total, &ctxs[i].worker.stats);
         skew.quiet_closed += ctxs[i].worker.quiet_closed;
+        skew.busy_closed  += ctxs[i].worker.busy_closed;
         worker_destroy(&ctxs[i].worker);
     }
     if (skew_on && skew.even_rps > 0 && elapsed > 0)

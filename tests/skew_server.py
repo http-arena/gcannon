@@ -7,6 +7,7 @@ one of them, and it stays there.
 --procs N           processes, pinned to the first N CPUs this one may use
                     (fewer if it may use fewer)
 --idle-timeout S    close a connection that has had no request for S seconds
+--max-requests K    close a connection once it has been answered K times
 
 Binds an ephemeral port on 127.0.0.1 and prints "PORT <n> CPUS <a,b,...>" once
 every process listens. SIGTERM stops them all.
@@ -30,8 +31,9 @@ def listener(port):
     return s
 
 
-async def serve(sock, idle_timeout):
+async def serve(sock, idle_timeout, max_requests):
     async def handle(reader, writer):
+        answered = 0
         try:
             while True:
                 if idle_timeout > 0:
@@ -39,6 +41,10 @@ async def serve(sock, idle_timeout):
                 else:
                     await reader.readuntil(b"\r\n\r\n")
                 writer.write(OK)
+                answered += 1
+                if max_requests and answered >= max_requests:
+                    await writer.drain()
+                    break
         except (asyncio.IncompleteReadError, asyncio.TimeoutError, ConnectionError,
                 asyncio.LimitOverrunError):
             pass
@@ -50,20 +56,21 @@ async def serve(sock, idle_timeout):
         await asyncio.Event().wait()
 
 
-def child(cpu, port, idle_timeout, ready):
+def child(cpu, port, idle_timeout, max_requests, ready):
     os.sched_setaffinity(0, {cpu})
     sock = listener(port)
     sock.listen(65535)
     os.write(ready, b"1")
     os.close(ready)
     signal.signal(signal.SIGTERM, lambda *_: os._exit(0))
-    asyncio.run(serve(sock, idle_timeout))
+    asyncio.run(serve(sock, idle_timeout, max_requests))
 
 
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--procs", type=int, default=4)
     ap.add_argument("--idle-timeout", type=float, default=0.0)
+    ap.add_argument("--max-requests", type=int, default=0)
     args = ap.parse_args()
 
     soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
@@ -80,7 +87,7 @@ def main():
         pid = os.fork()
         if pid == 0:
             os.close(r)
-            child(cpu, port, args.idle_timeout, w)
+            child(cpu, port, args.idle_timeout, args.max_requests, w)
             os._exit(0)
         kids.append(pid)
     os.close(w)
