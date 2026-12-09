@@ -170,6 +170,24 @@ typedef struct ramp_result {
     ramp_verdict_t stop;          /* why the ramp ended */
 } ramp_result_t;
 
+/* --skew: the even window, how the connections were grouped by the server CPU
+   that answers them, and what went quiet. The results are the skewed window's. */
+typedef struct skew_result {
+    double   share_pct;        /* --skew: of the server's CPUs, those that go quiet */
+    int      settle_sec;       /* --skew-settle */
+    int      looks;            /* readings of the CPU that answers each connection */
+    double   agreement;        /* readings naming a connection's usual CPU, of all */
+    int      cpus;             /* server CPUs that answer connections */
+    int      cpus_quiet;       /* ...whose connections went quiet */
+    int      conns;            /* connections */
+    int      conns_quiet;      /* ...that went quiet */
+    int      conns_unplaced;   /* ...with no reading, a stray one, or reopened: kept busy */
+    uint64_t quiet_closed;     /* quiet ones the server closed */
+    double   even_sec, even_rps;
+    uint64_t even_p50_us, even_p99_us;
+    double   ratio;            /* skewed req/s over even req/s */
+} skew_result_t;
+
 void stats_record_latency(worker_stats_t *s, uint64_t latency_us);
 void hist_record(latency_hist_t *h, uint64_t latency_us);
 void hist_merge(latency_hist_t *dst, const latency_hist_t *src);
@@ -183,12 +201,13 @@ uint64_t stats_percentile(const worker_stats_t *s, double pct);
 void stats_print(const worker_stats_t *s, double elapsed_sec, int num_templates,
                  int ws_mode);
 /* ramp is NULL except for --ramp-p99, whose steps it adds; timeline likewise
-   for --ramp-up and --idle */
+   for --ramp-up and --idle, and skew for --skew */
 void stats_print_json(const worker_stats_t *s, double elapsed_sec,
                       int num_templates, int ws_mode,
                       const char *target, int num_connections, int num_threads,
                       int pipeline_depth, int duration_sec, double target_rate,
-                      const ramp_result_t *ramp, const timeline_t *timeline);
+                      const ramp_result_t *ramp, const timeline_t *timeline,
+                      const skew_result_t *skew);
 /* --rate only: target vs achieved rate, schedule lag, connections still open */
 void stats_print_rate(const worker_stats_t *s, double elapsed_sec,
                       double target_rate, int num_connections);
@@ -209,3 +228,7 @@ void timeline_print_plan(const timeline_t *r);
 void timeline_print_header(FILE *out, int has_idle);
 void timeline_print_row(FILE *out, const timeline_row_t *row, int has_idle);
 void timeline_print_result(const timeline_t *r);
+
+/* --skew: the plan for the banner, and what came of it after the results */
+void skew_print_plan(double share_pct, int settle_sec);
+void skew_print_result(const skew_result_t *r);
