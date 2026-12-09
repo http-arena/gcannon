@@ -805,7 +805,7 @@ void skew_print_result(const skew_result_t *r)
     printf("  Skew:       %d of %d server CPUs quiet: %d of %d connections",
            r->cpus_quiet, r->cpus, r->conns_quiet, r->conns);
     if (r->conns_unplaced)
-        printf(" (%d not placed, kept busy)", r->conns_unplaced);
+        printf(" (%d of them not placed)", r->conns_unplaced);
     printf("\n              CPU readings agree %.0f%%; %lu quiet connection%s closed by "
            "the server\n", 100.0 * r->agreement, r->quiet_closed, plural(r->quiet_closed));
     printf("              even %s req/s (p99 %s), skewed %.2f of it\n", even, p99, r->ratio);

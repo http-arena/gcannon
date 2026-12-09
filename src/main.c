@@ -928,8 +928,10 @@ static int cmp_int(const void *a, const void *b)
  * sending and stay open. The CPUs that keep their load are spread over as many
  * cores as there are, so that a server pinned to its CPUs loses what one the
  * scheduler places would. A CPU with under a quarter of the median CPU's
- * connections is no CPU of the server's, but a stray reading: its connections
- * stay busy, as do those with no reading or reopened in between.
+ * connections is no CPU of the server's, but a stray reading. Only connections
+ * placed on a CPU that keeps its load stay busy: those on a stray CPU, with no
+ * reading, or reopened in between go quiet too, so every server keeps the
+ * same share of its connections busy, wherever its readings fall.
  *
  * Then settle_sec, for the server to do whatever it does about it, and the
  * caller measures the skewed window. Returns 0, or -1 when Ctrl-C came, or the
@@ -1055,7 +1057,7 @@ static int run_skew(thread_ctx_t *ctxs, const int num_threads, const int window_
         for (int i = 0; i < w->num_active; i++, j++) {
             const int cpu = place[j];
             const int placed = cpu >= 0 && server[cpu];
-            w->quiet[i] = placed && !keep[cpu];
+            w->quiet[i] = !(placed && keep[cpu]);
             res->conns_unplaced += !placed;
         }
     }

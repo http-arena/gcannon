@@ -14,6 +14,9 @@
 #   one loop       a server on one CPU has nothing to skew: none goes quiet
 #   server CPUs    --skew-cpus names the server's CPUs: readings that name
 #                  others are left out, so naming the wrong ones places nothing
+#   unplaced quiet with one of the server's two CPUs named, the connections on
+#                  the other can't be placed: they go quiet, and only those
+#                  placed on a CPU that keeps its load stay busy
 #   arg errors     a bad --skew or --skew-settle, and the options --skew refuses
 #   no flags       without it, no skew lines or keys appear
 #
@@ -144,6 +147,8 @@ else
     else
         fail "other CPUs" "rc=$rcx $(grep -E 'Error|Skew: +[0-9]' <<<"$out" | tr '\n' ' ')"
     fi
+    run_json "http://127.0.0.1:$PORT/" -c 16 -t 2 -d 1s --skew 50% --skew-settle 0 --skew-cpus "${cpus%%,*}"
+    check "unplaced quiet" 's["cpus"]==1 and s["cpus_quiet"]==0 and s["connections_unplaced"]>0 and s["connections_quiet"]==s["connections_unplaced"] and d["rps"]>0'
     stop_server
 fi
 
