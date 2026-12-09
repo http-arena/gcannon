@@ -173,7 +173,9 @@ typedef struct ramp_result {
 /* --skew: the even window, how the connections were grouped by the server CPU
    that answers them, and what went quiet. The results are the skewed window's. */
 typedef struct skew_result {
-    double   share_pct;        /* --skew: of the server's CPUs, those that go quiet */
+    double   share_pct;        /* --skew: of the server's CPUs, those that go quiet... */
+    int      keep;             /* ...or --skew-keep: the number that keep their load */
+    int      active;           /* --skew-active: busy connections, 0 = all of theirs */
     int      settle_sec;       /* --skew-settle */
     const char *server_cpus;   /* --skew-cpus, NULL if not given */
     int      looks;            /* readings of the CPU that answers each connection */
@@ -231,5 +233,6 @@ void timeline_print_row(FILE *out, const timeline_row_t *row, int has_idle);
 void timeline_print_result(const timeline_t *r);
 
 /* --skew: the plan for the banner, and what came of it after the results */
-void skew_print_plan(double share_pct, int settle_sec, const char *server_cpus);
+void skew_print_plan(double share_pct, int keep, int active, int settle_sec,
+                     const char *server_cpus);
 void skew_print_result(const skew_result_t *r);
