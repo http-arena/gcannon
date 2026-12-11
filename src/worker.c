@@ -516,8 +516,17 @@ static int start_connect(worker_t *w, const int conn_idx)
     c->gen++;
     c->state = CONN_CONNECTING;
     if (c->gen == 1) {
-        /* First connect — distribute evenly across templates */
-        c->tpl_idx = (w->conn_offset + conn_idx) % w->num_templates;
+        /* First connect — distribute evenly across templates, or with
+           --skew-cost exactly cost_heavy of them on the second: g -> g*K mod
+           cost_total is a permutation of the fleet (K, a prime above any -c,
+           is coprime to it), so they fall on the server's CPUs at random */
+        if (w->cost_total > 0) {
+            const uint64_t g = (uint64_t)(w->conn_offset + conn_idx);
+            c->tpl_idx = (int)((g * 2654435761ULL) % (uint64_t)w->cost_total)
+                         < w->cost_heavy;
+        } else {
+            c->tpl_idx = (w->conn_offset + conn_idx) % w->num_templates;
+        }
         /* Seed per-connection RNG for {RAND} placeholders. Mix thread
          * id, connection index, and a time component so each connection
          * gets a unique stream. */
@@ -525,8 +534,8 @@ static int start_connect(worker_t *w, const int conn_idx)
                       + (uint64_t)(conn_idx + 1) * 1442695040888963407ULL
                       + (uint64_t)clock();
         if (c->rng_state == 0) c->rng_state = 1;
-    } else {
-        /* Reconnect — rotate to next template */
+    } else if (w->cost_total == 0) {
+        /* Reconnect — rotate to next template (--skew-cost keeps its own) */
         c->tpl_idx = (c->tpl_idx + 1) % w->num_templates;
     }
     c->pipeline_inflight = 0;
@@ -877,6 +886,8 @@ void worker_init(worker_t *w,
                  const uint64_t slot_base_ns,
                  const int spread_slots,
                  const int skew_looks,
+                 const int cost_heavy,
+                 const int cost_total,
                  volatile int *running)
 {
     memset(w, 0, sizeof(*w));
@@ -905,6 +916,8 @@ void worker_init(worker_t *w,
     w->slot_base_ns      = slot_base_ns;
     w->spread_slots      = spread_slots;
     w->skew_looks        = skew_looks;
+    w->cost_heavy        = cost_heavy;   /* before the first connect below */
+    w->cost_total        = cost_total;
     w->conn_target       = conn_target > 0 && conn_target < num_active
                          ? conn_target : num_active;
     w->ramp_p99_us       = ramp_p99_us;
@@ -1239,6 +1252,70 @@ static void skew_quiet(worker_t *w)
     w->skewed = 1;
 }
 
+/* --skew-cost: nothing goes quiet. The connections main left unmarked send the
+   second request from their next one on, the rest the first. One being
+   reopened right now is dropped, as with skew_quiet, so the count main made
+   stays exact. */
+static void skew_switch(worker_t *w)
+{
+    for (int i = 0; i < w->num_active; i++) {
+        gc_conn_t *c = &w->conns[i];
+        if (c->state == CONN_ACTIVE) {
+            c->tpl_idx = w->quiet[i] ? 0 : 1;
+            continue;
+        }
+        if (c->state != CONN_CLOSED) {
+            close_conn(w, c, i);
+            c->gen++;
+        }
+        w->quiet[i] = 1;
+    }
+    w->skewed = 1;
+}
+
+/* --skew-cost: from here on a response sends the next request at once, as
+   without --rate, and the connections waiting for their time send now. The
+   paced paths all read interval_ns, so with it 0 none of them runs. */
+static void skew_burst(worker_t *w)
+{
+    w->burst_interval_ns = w->interval_ns;
+    w->interval_ns = 0;
+    for (int i = 0; i < w->num_active; i++) {
+        gc_conn_t *c = &w->conns[i];
+        c->pace_pending = 0;
+        if (c->state == CONN_ACTIVE && !c->send_inflight && c->pipeline_inflight == 0)
+            fire_requests(w, c, i, w->pipeline_depth);
+    }
+}
+
+/* ...and back to --rate: each connection's next request is due at its first
+   slot from now, in its own phase. What the burst sent stands in for what came
+   due meanwhile, so nothing is owed. One with a request in flight moves on an
+   interval when its response arrives, so it is set one short. The queued
+   times from before the burst are dropped. */
+static void skew_pace(worker_t *w)
+{
+    const uint64_t iv = w->burst_interval_ns, now = now_ns();
+    w->interval_ns = iv;
+    w->burst_interval_ns = 0;
+    w->pace_len = 0;
+    for (int i = 0; i < w->num_active; i++) {
+        gc_conn_t *c = &w->conns[i];
+        c->pace_pending = 0;
+        if (c->state != CONN_ACTIVE)
+            continue;
+        uint64_t next = c->due_ns ? c->due_ns : now;
+        if (next < now)
+            next += (now - next + iv - 1) / iv * iv;
+        if (c->send_inflight || c->pipeline_inflight > 0) {
+            c->due_ns = next - iv;
+        } else {
+            c->due_ns = next;
+            pace_push(w, next, i, c->gen);
+        }
+    }
+}
+
 /* Do what main asked for (worker_t.ctl), then tell it so. Never inlined: it
    runs a few times a run, and inlined into worker_loop its locals pushed the
    loop's own out of registers and onto the stack, on every completion. */
@@ -1249,6 +1326,12 @@ static void worker_ctl(worker_t *w, const int req)
         skew_look(w);
     if (req & CTL_QUIET)
         skew_quiet(w);
+    if (req & CTL_BURST)
+        skew_burst(w);
+    if (req & CTL_SWITCH)
+        skew_switch(w);   /* before CTL_PACE: it closes what isn't up */
+    if (req & CTL_PACE)
+        skew_pace(w);
     if (req & CTL_SNAPSHOT) {
         if (w->timeline)
             timeline_snapshot(w);

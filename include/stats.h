@@ -170,6 +170,13 @@ typedef struct ramp_result {
     ramp_verdict_t stop;          /* why the ramp ended */
 } ramp_result_t;
 
+/* --skew-cost: one request's figures over one window */
+typedef struct skew_tpl {
+    uint64_t responses;
+    double   ratio;            /* responses over what the window offered it */
+    uint64_t p50_us, p99_us, p999_us;
+} skew_tpl_t;
+
 /* --skew: the even window, how the connections were grouped by the server CPU
    that answers them, and what went quiet. The results are the skewed window's. */
 typedef struct skew_result {
@@ -190,6 +197,13 @@ typedef struct skew_result {
     double   even_sec, even_rps;
     uint64_t even_p50_us, even_p99_us;
     double   ratio;            /* skewed req/s over even req/s */
+    /* --skew-cost: nothing goes quiet. The busy ones switch to the second
+       request and every other connection to the first; per request and
+       window, its responses, their share of what was offered and latency */
+    int      cost;
+    int      cpus_switched;    /* the CPUs whose connections took the second request */
+    int      conns_switched;   /* ...and the connections that did */
+    skew_tpl_t even_tpl[2], skewed_tpl[2];
 } skew_result_t;
 
 void stats_record_latency(worker_stats_t *s, uint64_t latency_us);
@@ -234,6 +248,6 @@ void timeline_print_row(FILE *out, const timeline_row_t *row, int has_idle);
 void timeline_print_result(const timeline_t *r);
 
 /* --skew: the plan for the banner, and what came of it after the results */
-void skew_print_plan(double share_pct, int keep, int active, int settle_sec,
+void skew_print_plan(double share_pct, int keep, int active, int cost, int settle_sec,
                      const char *server_cpus);
 void skew_print_result(const skew_result_t *r);

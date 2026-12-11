@@ -2,7 +2,7 @@
 
 #include <stdint.h>
 
-#define GCANNON_VERSION "0.13.2"
+#define GCANNON_VERSION "0.14.0"
 
 /* ── User-data packing (64-bit: [kind:16][gen:16][conn_idx:32]) ───── */
 

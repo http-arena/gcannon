@@ -61,6 +61,8 @@ typedef struct thread_ctx {
     uint64_t         slot_base_ns;
     int              spread_slots;    /* the step ramp with --rate */
     int              skew_looks;      /* --skew: readings per connection, 0 = off */
+    int              cost_heavy;      /* --skew-cost: connections on the second template... */
+    int              cost_total;      /* ...out of these; 0 = off */
 } thread_ctx_t;
 
 /* ── URL parser ────────────────────────────────────────────────────── */
@@ -285,7 +287,7 @@ static void *worker_thread(void *arg)
                 ctx->num_active, ctx->active_offset, ctx->total_active,
                 ctx->ramp_floor, ctx->ramp_up_ns, ctx->ramp_frac,
                 ctx->slot_ns, ctx->slot_base_ns, ctx->spread_slots,
-                ctx->skew_looks, &g_running);
+                ctx->skew_looks, ctx->cost_heavy, ctx->cost_total, &g_running);
     worker_loop(&ctx->worker);
     worker_close_all(&ctx->worker);
     return NULL;
@@ -929,6 +931,20 @@ static int cmp_int(const void *a, const void *b)
     return (x > y) - (x < y);
 }
 
+/* --skew-cost: request t's figures from one window's stats, against what the
+   window offered it */
+static void skew_tpl_fill(skew_tpl_t *out, const worker_stats_t *s, const int t,
+                          const double offered)
+{
+    out->responses = s->tpl_responses[t];
+    out->ratio = offered > 0 ? (double)s->tpl_responses[t] / offered : 0;
+    if (s->tpl_latency && t < s->num_tpl_latency && s->tpl_latency[t].count) {
+        out->p50_us  = hist_percentile(&s->tpl_latency[t], 0.50);
+        out->p99_us  = hist_percentile(&s->tpl_latency[t], 0.99);
+        out->p999_us = hist_percentile(&s->tpl_latency[t], 0.999);
+    }
+}
+
 /* --skew, once the warmup and --settle are over. First a window of -d with
  * every connection busy, the even one. Then SKEW_LOOKS readings of the CPU that
  * last answered each connection, a couple of its response times apart, and
@@ -951,6 +967,11 @@ static int cmp_int(const void *a, const void *b)
  * are spread over gcannon's threads and not its first connections. The run
  * fails when those CPUs hold fewer.
  *
+ * --skew-cost quiets nothing: the --skew-active busy ones take the second
+ * request and every other connection the first, so the work stays the same and
+ * only where it lands changes. Its readings run in a closed loop, which keeps
+ * a server's threads on their CPUs where the --rate pace would let them roam.
+ *
  * Then settle_sec, for the server to do whatever it does about it, and the
  * caller measures the skewed window. Returns 0, or -1 when Ctrl-C came, or the
  * even window had no responses, or no reading placed a connection anywhere. */
@@ -961,6 +982,16 @@ static int run_skew(thread_ctx_t *ctxs, const int num_threads, const int window_
     if (!even) {
         fprintf(stderr, "Error: out of memory\n");
         exit(1);
+    }
+    /* --skew-cost compares the two requests: keep their histograms too */
+    const int ntpl = ctxs[0].worker.stats.num_tpl_latency;
+    if (res->cost && ntpl > 0) {
+        even->tpl_latency = calloc(ntpl, sizeof(latency_hist_t));
+        even->num_tpl_latency = ntpl;
+        if (!even->tpl_latency) {
+            fprintf(stderr, "Error: out of memory\n");
+            exit(1);
+        }
     }
     ctl_all(ctxs, num_threads, CTL_RESET);
     struct timespec opened;
@@ -987,7 +1018,17 @@ static int run_skew(thread_ctx_t *ctxs, const int num_threads, const int window_
     res->even_rps = res->even_sec > 0 ? even->responses / res->even_sec : 0;
     res->even_p50_us = stats_percentile(even, 0.50);
     res->even_p99_us = stats_percentile(even, 0.99);
+    if (res->cost) {
+        /* Until the skew, --skew-active connections send the second request */
+        int fleet = 0;
+        for (int i = 0; i < num_threads; i++)
+            fleet += ctxs[i].worker.num_active;
+        const double each = res->even_sec * 1e9 / (double)ctxs[0].worker.interval_ns;
+        skew_tpl_fill(&res->even_tpl[0], even, 0, (fleet - res->active) * each);
+        skew_tpl_fill(&res->even_tpl[1], even, 1, res->active * each);
+    }
     const uint64_t answered = even->responses;
+    free(even->tpl_latency);
     free(even);
     if (!answered) {
         fprintf(stderr, "Error: --skew: no responses in the even window\n");
@@ -1003,6 +1044,15 @@ static int run_skew(thread_ctx_t *ctxs, const int num_threads, const int window_
     long gap_ms = (long)(2000.0 * conns / res->even_rps);
     if (gap_ms < 20)  gap_ms = 20;
     if (gap_ms > 250) gap_ms = 250;
+    /* --skew-cost: the readings in a closed loop. The paced load leaves the
+       server room to spare, and threads it hasn't pinned then move from CPU to
+       CPU, so a reading would name no thread; busy, each stays put. A second
+       of it first, for them to settle. */
+    if (res->cost) {
+        fprintf(stderr, "gcannon: closed loop for the readings\n");
+        ctl_all(ctxs, num_threads, CTL_BURST);
+        sleep_running(1000);
+    }
     for (int k = 0; k < SKEW_LOOKS && g_running; k++) {
         if (k) sleep_running(gap_ms);
         for (int i = 0; i < num_threads; i++)
@@ -1151,7 +1201,7 @@ static int run_skew(thread_ctx_t *ctxs, const int num_threads, const int window_
         res->conns_unplaced += !placed;
     }
     free(ord_t); free(ord_i); free(offset); free(quota);
-    ctl_all(ctxs, num_threads, CTL_QUIET);
+    ctl_all(ctxs, num_threads, res->cost ? CTL_SWITCH | CTL_PACE : CTL_QUIET);
     /* A worker unmarks the ones it couldn't park (reopening just then) */
     for (int t = 0; t < num_threads; t++) {
         const worker_t *w = &ctxs[t].worker;
@@ -1161,9 +1211,21 @@ static int run_skew(thread_ctx_t *ctxs, const int num_threads, const int window_
     free(count); free(sizes); free(server); free(keep); free(core_kept); free(place);
     if (!g_running) return -1;
 
-    fprintf(stderr, "gcannon: skew: %d of %d server CPUs quiet, %d of %d connections; "
-                    "settling for %ds\n",
-            res->cpus_quiet, res->cpus, res->conns_quiet, conns, res->settle_sec);
+    if (res->cost) {
+        /* Nothing went quiet: the ones left unmarked took the second request */
+        res->conns_switched = conns - res->conns_quiet;
+        res->cpus_switched  = res->cpus - res->cpus_quiet;
+        res->conns_quiet = 0;
+        res->cpus_quiet  = 0;
+        fprintf(stderr, "gcannon: skew: %d connections on %d of %d server CPUs took the second "
+                        "request, the other %d the first; settling for %ds\n",
+                res->conns_switched, res->cpus_switched, res->cpus,
+                conns - res->conns_switched, res->settle_sec);
+    } else {
+        fprintf(stderr, "gcannon: skew: %d of %d server CPUs quiet, %d of %d connections; "
+                        "settling for %ds\n",
+                res->cpus_quiet, res->cpus, res->conns_quiet, conns, res->settle_sec);
+    }
     sleep_running(res->settle_sec * 1000L);
     return g_running ? 0 : -1;
 }
@@ -1200,6 +1262,7 @@ int main(int argc, char **argv)
     double skew_pct = 0;                    /* --skew: of the server's CPUs, those quieted */
     int skew_keep = 0;                      /* --skew-keep: ...or the number that keep their load */
     int skew_active = 0;                    /* --skew-active: busy connections, 0 = all of theirs */
+    int skew_cost = 0;                      /* --skew-cost: move the second request, quiet nothing */
     int skew_settle_sec = 10, skew_settle_set = 0;   /* --skew-settle */
     const char *skew_cpus = NULL;           /* --skew-cpus: the server's CPUs... */
     static uint8_t skew_mask[SKEW_CPUS];    /* ...as a mask */
@@ -1321,6 +1384,8 @@ int main(int argc, char **argv)
                 return 1;
             }
             skew_cpus = argv[i];
+        } else if (strcmp(argv[i], "--skew-cost") == 0) {
+            skew_cost = 1;
         } else if (strcmp(argv[i], "--version") == 0) {
             printf("gcannon %s\n", GCANNON_VERSION);
             return 0;
@@ -1338,8 +1403,8 @@ int main(int argc, char **argv)
                             "[--warmup-max <duration>] [--settle <duration>] "
                             "[--ramp-p99 <latency> [--ramp <conns>] [--ramp-step x2|+<n>] [--ramp-tries <n>]] "
                             "[--idle <conns>|<n>%%] [--ramp <conns> --ramp-up <duration>] "
-                            "[--skew <n>%%|--skew-keep <n> [--skew-active <n>] [--skew-settle <duration>] "
-                            "[--skew-cpus <list>]] "
+                            "[--skew <n>%%|--skew-keep <n> [--skew-active <n> [--skew-cost]] "
+                            "[--skew-settle <duration>] [--skew-cpus <list>]] "
                             "[--version]\n");
             return 1;
         }
@@ -1542,8 +1607,21 @@ int main(int argc, char **argv)
         fprintf(stderr, "Error: --skew-active needs --skew or --skew-keep\n");
         return 1;
     }
+    if (skew_cost && !skew_active) {
+        fprintf(stderr, "Error: --skew-cost needs --skew-active, the connections that take "
+                        "the second request\n");
+        return 1;
+    }
+    if (skew_cost && rate <= 0) {
+        fprintf(stderr, "Error: --skew-cost needs --rate: in a closed loop every CPU of the "
+                        "server stays busy, and none is left to take work\n");
+        return 1;
+    }
+    if (skew_cost)
+        per_tpl_latency = 1;   /* the two requests are what it compares */
     if (skew_on) {
-        const char *other = rate > 0 ? "--rate" : idle_set ? "--idle"
+        /* --skew-cost changes what is sent, not whether, so it takes --rate */
+        const char *other = rate > 0 && !skew_cost ? "--rate" : idle_set ? "--idle"
                           : ramp.p99_us ? "--ramp-p99" : ramp_up_set ? "--ramp-up"
                           : ws_mode ? "--ws" : tui_mode ? "--tui"
                           : requests_per_conn > 0 ? "-r" : NULL;
@@ -1721,6 +1799,13 @@ int main(int argc, char **argv)
         templates[0].pipeline_len = request_len * pipeline_depth;
     }
 
+    if (skew_cost && num_templates != 2) {
+        fprintf(stderr, "Error: --skew-cost takes two --raw templates: the request every "
+                        "connection sends, then the one --skew-active of them take (got %d)\n",
+                num_templates);
+        return 1;
+    }
+
     /* --skew reads which CPU answered each connection, which only means the
        server's CPU over loopback: the kernel takes a packet in on the CPU that
        sent it, unless Receive Packet Steering moves it */
@@ -1826,7 +1911,8 @@ int main(int argc, char **argv)
         if (ramp.p99_us)
             ramp_print_plan(ramp.start, ramp.factor, ramp.increment, ramp.p99_us);
         if (skew_on)
-            skew_print_plan(skew_pct, skew_keep, skew_active, skew_settle_sec, skew_cpus);
+            skew_print_plan(skew_pct, skew_keep, skew_active, skew_cost, skew_settle_sec,
+                            skew_cpus);
         printf("\n");
     }
 
@@ -1894,6 +1980,8 @@ int main(int argc, char **argv)
         ctxs[i].slot_base_ns      = epoch_ns + (uint64_t)(slot_ns * (i / (double)num_threads));
         ctxs[i].spread_slots      = ramp.p99_us && interval_ns > 0;
         ctxs[i].skew_looks        = skew_on ? SKEW_LOOKS : 0;
+        ctxs[i].cost_heavy        = skew_cost ? skew_active : 0;
+        ctxs[i].cost_total        = skew_cost ? num_connections : 0;
         ctxs[i].conn_target       = ramp.p99_us ? ramp_share(ramp.start, num_threads, i)
                                                 : ctxs[i].ramp_floor;
         active_offset += active;
@@ -1914,7 +2002,8 @@ int main(int argc, char **argv)
     uint64_t *rps_history = NULL;
     ramp_result_t ramp_res = {0};
     skew_result_t skew = { .share_pct = skew_pct, .keep = skew_keep, .active = skew_active,
-                           .settle_sec = skew_settle_sec, .server_cpus = skew_cpus };
+                           .settle_sec = skew_settle_sec, .server_cpus = skew_cpus,
+                           .cost = skew_cost };
 
     if (ramp.p99_us) {
         /* Each window's merged stats land in total or alt, in turns */
@@ -2162,6 +2251,15 @@ int main(int argc, char **argv)
     }
     if (skew_on && skew.even_rps > 0 && elapsed > 0)
         skew.ratio = total.responses / elapsed / skew.even_rps;
+    /* --skew-cost: nothing went quiet, so any connection the server closed was
+       a busy one; and each request's share of what the window offered it */
+    if (skew_on && skew.cost) {
+        skew.busy_closed += skew.quiet_closed;
+        skew.quiet_closed = 0;
+        const double each = elapsed * 1e9 / (double)interval_ns;
+        skew_tpl_fill(&skew.skewed_tpl[0], &total, 0, (skew.conns - skew.conns_switched) * each);
+        skew_tpl_fill(&skew.skewed_tpl[1], &total, 1, skew.conns_switched * each);
+    }
 
 report:
     /* Save run history */

@@ -83,6 +83,11 @@ enum {
     CTL_RAMP     = 1 << 3,  /* --ramp-up/--idle: start opening the rest */
     CTL_LOOK     = 1 << 4,  /* --skew: note the CPU that last answered each connection */
     CTL_QUIET    = 1 << 5,  /* --skew: park the connections main marked in quiet */
+    CTL_SWITCH   = 1 << 6,  /* --skew-cost: the busy ones main picked send the second request,
+                               the rest the first */
+    CTL_BURST    = 1 << 7,  /* --skew-cost: send on every response, as without --rate,
+                               while main reads the CPUs... */
+    CTL_PACE     = 1 << 8,  /* ...then back to each connection's own schedule */
 };
 
 /* --ramp-up with --rate: a connection free for the next due request. Stale
@@ -230,6 +235,21 @@ typedef struct worker {
     uint64_t                  quiet_closed;
     uint64_t                  busy_closed;
     int                       skewed;
+
+    /* --skew-cost: until the skew, the connections whose place in a fixed
+       permutation of [0, cost_total) is below cost_heavy send the second
+       request, so they are spread over the server's CPUs, and the rest the
+       first. At the skew (CTL_SWITCH) the busy ones main picked send the
+       second and the rest the first. 0 = off: templates are dealt round-robin
+       as always. */
+    int                       cost_heavy;
+    int                       cost_total;
+    /* --skew-cost: interval_ns while main reads the CPUs (CTL_BURST until
+       CTL_PACE), with interval_ns itself 0 meanwhile, so the connections send
+       on every response as without --rate. A server that isn't fully loaded
+       moves threads it hasn't pinned from CPU to CPU, and a reading then names
+       no thread; with every thread busy, each stays put. 0 otherwise. */
+    uint64_t                  burst_interval_ns;
 } worker_t;
 
 /* Initialize worker (must be called from worker thread for SINGLE_ISSUER) */
@@ -248,7 +268,8 @@ void worker_init(worker_t *w, int id,
                  int num_active, int active_offset, int total_active,
                  int ramp_floor, uint64_t ramp_up_ns, double ramp_frac,
                  uint64_t slot_ns, uint64_t slot_base_ns, int spread_slots,
-                 int skew_looks, volatile int *running);
+                 int skew_looks, int cost_heavy, int cost_total,
+                 volatile int *running);
 
 /* Main event loop — blocks until *running == 0 */
 void worker_loop(worker_t *w);

@@ -22,6 +22,12 @@
 #   unplaced quiet with one of the server's two CPUs named, the connections on
 #                  the other can't be placed: they go quiet, and only those
 #                  placed on a CPU that keeps its load stay busy
+#   cost           --skew-cost: at a --rate, 16 connections spread over the
+#                  CPUs send the second request; after the skew, 16 on the two
+#                  CPUs kept do. Nothing goes quiet, each request keeps its
+#                  rate in both windows, and the pace is back after the
+#                  readings' closed loop
+#   cost report    its plan, Skew lines and stderr marks
 #   arg errors     a bad --skew or --skew-settle, and the options --skew refuses
 #   no flags       without it, no skew lines or keys appear
 #
@@ -151,6 +157,26 @@ else
     run_json "http://127.0.0.1:$PORT/" -c 64 -t 2 -d 2s --skew-keep 2 --skew-settle 1s
     check "busy closed" 's["busy_closed_by_server"]>0 and s["busy_closed_by_server"]<=s["connections"]-s["connections_quiet"] and d["reconnects"]==0'
     stop_server
+
+    # ── cost: the second request moves onto the CPUs kept; nothing goes quiet ──
+    printf 'GET / HTTP/1.1\r\nHost: x\r\n\r\n' >"$TMP/first.raw"
+    printf 'GET /spin?us=200 HTTP/1.1\r\nHost: x\r\n\r\n' >"$TMP/second.raw"
+    COST=(--raw "$TMP/first.raw,$TMP/second.raw" -c 64 -t 2 -d 1s --rate 640
+          --skew-keep 2 --skew-active 16 --skew-cost --skew-settle 1s)
+    start_server cost --procs 4
+    run_json "http://127.0.0.1:$PORT/" "${COST[@]}"
+    check "cost" 's["cost"]["cpus_switched"]==2 and s["cost"]["connections_switched"]==16 and s["cpus_quiet"]==0 and s["connections_quiet"]==0 and s["agreement"]>=0.9 and all(0.9<=r["ratio"]<=1.1 for w in ("even", "skewed") for r in s["cost"][w]) and s["cost"]["even"][1]["p50_us"]>=200 and s["cost"]["skewed"][1]["p50_us"]>=200 and 0.9<=d["rate"]["ratio"]<=1.1 and len(d["per_template"])==2'
+    out="$(HOME="$TMP" "$GCANNON" "http://127.0.0.1:$PORT/" "${COST[@]}" 2>&1)"
+    if grep -qF "Skew:      a window with 16 connections on the second request, spread over the server's CPUs; then 16 connections on 2 of its CPUs take it" <<<"$out" &&
+       grep -qE "Skew: +16 of 64 connections, on 2 of $NPROC server CPUs, took the second request" <<<"$out" &&
+       grep -qE "second request: even [0-9.]+ of its rate \(p99 [^)]+\), skewed [0-9.]+ \(p99 [^)]+\)" <<<"$out" &&
+       grep -qx "gcannon: closed loop for the readings" <<<"$out" &&
+       grep -qE "^gcannon: skew: 16 connections on 2 of $NPROC server CPUs took the second request" <<<"$out"; then
+        pass "cost report" "$(grep -E 'second request:' <<<"$out" | sed 's/^ *//')"
+    else
+        fail "cost report" "$(grep -E 'Skew|request|closed loop' <<<"$out" | tr '\n' ' ')"
+    fi
+    stop_server
 fi
 
 # ── server CPUs: with --skew-cpus, readings that name other CPUs are left out ──
@@ -219,6 +245,10 @@ check_err "cpus empty item"   "--skew-cpus takes the server's CPUs"       "$U" -
 check_err "cpus negative"     "--skew-cpus takes the server's CPUs"       "$U" -c 8 -t 2 -d 1s --skew 50% --skew-cpus -1
 check_err "cpus too high"     "--skew-cpus takes the server's CPUs"       "$U" -c 8 -t 2 -d 1s --skew 50% --skew-cpus 4096
 check_err "skew off host"     "needs the server on this host"             "http://192.0.2.1:80/" -c 8 -t 2 -d 1s --skew 50%
+check_err "cost alone"        "--skew-cost needs --skew-active"           "$U" -c 8 -t 2 -d 1s --skew-cost
+check_err "cost all busy"     "--skew-cost needs --skew-active"           "$U" -c 8 -t 2 -d 1s --skew-keep 2 --skew-cost --rate 100
+check_err "cost closed loop"  "--skew-cost needs --rate"                  "$U" -c 8 -t 2 -d 1s --skew-keep 2 --skew-active 4 --skew-cost
+check_err "cost one request"  "--skew-cost takes two --raw templates"     "$U" -c 8 -t 2 -d 1s --skew-keep 2 --skew-active 4 --skew-cost --rate 100
 
 # ── nothing changes without it ──
 start_server plain --procs 1

@@ -9,6 +9,9 @@ one of them, and it stays there.
 --idle-timeout S    close a connection that has had no request for S seconds
 --max-requests K    close a connection once it has been answered K times
 
+GET /spin?us=N holds the process for N microseconds before it answers, the
+way a CPU-heavy handler holds an event loop (--skew-cost's second request).
+
 Binds an ephemeral port on 127.0.0.1 and prints "PORT <n> CPUS <a,b,...>" once
 every process listens. SIGTERM stops them all.
 """
@@ -20,8 +23,20 @@ import resource
 import signal
 import socket
 import sys
+import time
 
 OK = b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 2\r\n\r\nok"
+SPIN = b"GET /spin?us="
+
+
+def spin(head):
+    """Busy-loop for the microseconds a /spin request names, if it is one."""
+    if head.startswith(SPIN):
+        digits = head[len(SPIN):].split(b" ", 1)[0]
+        if digits.isdigit():
+            end = time.perf_counter_ns() + int(digits) * 1000
+            while time.perf_counter_ns() < end:
+                pass
 
 
 def listener(port):
@@ -37,9 +52,10 @@ async def serve(sock, idle_timeout, max_requests):
         try:
             while True:
                 if idle_timeout > 0:
-                    await asyncio.wait_for(reader.readuntil(b"\r\n\r\n"), idle_timeout)
+                    head = await asyncio.wait_for(reader.readuntil(b"\r\n\r\n"), idle_timeout)
                 else:
-                    await reader.readuntil(b"\r\n\r\n")
+                    head = await reader.readuntil(b"\r\n\r\n")
+                spin(head)
                 writer.write(OK)
                 answered += 1
                 if max_requests and answered >= max_requests:
