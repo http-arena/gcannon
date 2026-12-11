@@ -68,6 +68,7 @@ gcannon http://localhost:8080 --raw get.raw,post.raw -c 256 -t 4 -d 5s
 | `--skew` | | After a window with every connection busy, quiet the connections of this share of the server's CPUs (`50%`) and measure again. The server must be on this host. See [Uneven load](#uneven-load-over-the-servers-cpus---skew) |
 | `--skew-keep` | | Instead of `--skew`'s share: the number of the server's CPUs that keep their load, all the others going quiet |
 | `--skew-active` | all theirs | Exactly this many connections stay busy, spread evenly over the CPUs that keep their load (with `--skew` or `--skew-keep`); the run fails if those CPUs hold fewer |
+| `--skew-cost` | | With `--rate` and two `--raw` requests: nothing goes quiet, and the second request moves instead. `--skew-active` connections send it, spread over the server's CPUs until the skew and on the CPUs kept after it. See [Uneven cost](#uneven-cost-over-the-servers-cpus---skew-cost) |
 | `--skew-settle` | 10s | How long after the connections go quiet the second window opens (with `--skew` or `--skew-keep`) |
 | `--skew-cpus` | all | The server's CPUs, as a list like `0-31,64-95` (with `--skew`): readings of the CPU that answered a connection that name any other are left out |
 | `--version` | | Print the version and exit |
@@ -334,7 +335,34 @@ Many servers run one event loop per CPU and keep a connection on the loop that a
 - **stderr marks both windows**: `gcannon: even window open`, `gcannon: even window closed`, then `gcannon: skew: ...` once the connections have gone quiet, and `gcannon: skewed window open` and `gcannon: skewed window closed`, so that a wrapper can read the server's own counters, its CPU say, over exactly each window.
 - `--json` adds a `skew` block: the CPUs found and made quiet, the connections made quiet and those not placed, how often the readings agreed, the first window's rate and latency, and `ratio`, the second window's rate over the first's.
 
-`--skew` can't be combined with `--rate`, `--idle`, `--ramp-p99`, `--ramp-up`, `--ws`, `--tui`, `-r` or `https://`.
+`--skew` can't be combined with `--rate` (`--skew-cost` aside, which needs it), `--idle`, `--ramp-p99`, `--ramp-up`, `--ws`, `--tui`, `-r` or `https://`.
+
+### Uneven cost over the server's CPUs (`--skew-cost`)
+
+```bash
+# 64000 connections at 4 req/s each. 1024 of them send GET /spin, a request that
+# keeps the server's thread busy for 1 ms, and the rest the GET. After a 10 s
+# window, the 1024 are connections of just 2 of the server's CPUs, and 10 s
+# later a second window
+gcannon http://127.0.0.1:8080/ --raw get.raw,spin.raw -c 64000 -t 64 -d 10s --rate 256000 \
+    --settle 5s --skew-keep 2 --skew-active 1024 --skew-cost --skew-cpus 0-31,64-95
+```
+
+`--skew` takes the load off most of the server's CPUs: a loop left with nothing to do is easy to see, and a server that counts each thread's requests can tell which to unload. Requests don't all cost the same, though. `--skew-cost` keeps every connection sending at its `--rate` and moves the costly request instead, so every thread is still offered the same number of requests a second, but two of them get the costly ones. A server that balances on the time its threads spend working moves connections off those two; one that balances on request counts sees nothing to fix, and the two fall behind. Against `tests/skew_server.py --procs 4`, `--raw first.raw,second.raw -c 64 -t 2 -d 1s --rate 640 --skew-keep 2 --skew-active 16 --skew-cost --skew-settle 1s`, where `second.raw` is `GET /spin?us=200`:
+
+```
+  Skew:       16 of 64 connections, on 2 of 4 server CPUs, took the second request
+              CPU readings agree 100%; 0 connections closed by the server
+              even 639 req/s (p99 279us), skewed 1.00 of it
+              first request:  even 1.00 of its rate (p99 97us), skewed 1.00 (p99 84us)
+              second request: even 1.00 of its rate (p99 294us), skewed 1.00 (p99 289us)
+```
+
+- **Two `--raw` requests.** Until the skew, exactly `--skew-active` connections send the second, picked by a fixed permutation of the connections so that they fall on the server's CPUs at random, and every other connection sends the first. At the skew, `--skew-active` connections placed on the CPUs kept (`--skew-keep`'s, or those `--skew`'s share leaves) take the second, the ones that sent it before go back to the first, and nothing goes quiet. The work offered stays the same; only where it lands changes.
+- **It needs `--rate`.** In a closed loop every thread of the server is always busy, so none has time to take work from another.
+- **The readings run in a closed loop.** At a pace that leaves the server room to spare, threads it hasn't pinned move from CPU to CPU, and a reading would name no thread. So for the readings every connection sends again on each response, as without `--rate`, and each busy thread stays on its CPU. Then every connection goes back to its own schedule from its next slot, owing nothing. stderr marks it: `gcannon: closed loop for the readings`.
+- **Each request's share of its rate.** The `Skew:` lines give each request's responses in both windows over what the window offered it (its connections, times their rate, times the window), and its p99, measured from when each request was due, as always with `--rate`. A server that falls behind on two CPUs answers fewer of the second request, and later.
+- `--json` adds a `cost` block to `skew`: `cpus_switched`, `connections_switched`, and `even` and `skewed`, one entry for each request with `responses`, `ratio`, `p50_us`, `p99_us` and `p999_us`. `cpus_quiet` and `connections_quiet` are 0, and every connection the server closed counts in `busy_closed_by_server`.
 
 ### HTTPS
 
@@ -511,7 +539,7 @@ gcannon http://localhost:8080/ -c 512 -t 8 -d 10s --json
 }
 ```
 
-In WebSocket mode, additional `ws_upgrades` and `ws_frames` fields are included. `--rate` adds a `rate` block, `--idle` an `idle` block, `--ramp-up` and `--idle` a `timeline`, `--ramp-p99` a `ramp` block (see [Ramp to a p99 threshold](#ramp-to-a-p99-threshold---ramp-p99)), and `--skew` a `skew` block (see [Uneven load](#uneven-load-over-the-servers-cpus---skew)). Pipe to `jq` for filtering:
+In WebSocket mode, additional `ws_upgrades` and `ws_frames` fields are included. `--rate` adds a `rate` block, `--idle` an `idle` block, `--ramp-up` and `--idle` a `timeline`, `--ramp-p99` a `ramp` block (see [Ramp to a p99 threshold](#ramp-to-a-p99-threshold---ramp-p99)), and `--skew` a `skew` block (see [Uneven load](#uneven-load-over-the-servers-cpus---skew)), with a `cost` block in it for `--skew-cost` (see [Uneven cost](#uneven-cost-over-the-servers-cpus---skew-cost)). Pipe to `jq` for filtering:
 
 ```bash
 gcannon http://localhost:8080/ -c 512 -t 8 -d 5s --json | jq '.rps'
