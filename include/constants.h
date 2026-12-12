@@ -2,7 +2,7 @@
 
 #include <stdint.h>
 
-#define GCANNON_VERSION "0.14.0"
+#define GCANNON_VERSION "0.15.0"
 
 /* ── User-data packing (64-bit: [kind:16][gen:16][conn_idx:32]) ───── */
 
@@ -23,7 +23,13 @@ typedef enum { UD_CONNECT = 1, UD_RECV = 2, UD_SEND = 3, UD_CANCEL = 4,
 #define PIPELINE_DEPTH_MAX    64
 #define MAX_CONNS_PER_WORKER  16384
 #define BUFFER_RING_BGID      1
-#define MAX_TEMPLATES         64
+/* Templates gcannon loads (--raw, --raw-dir). Their per-template counters and
+   output are kept only up to MAX_TRACKED_TEMPLATES: past that a run with
+   thousands of bodies is one workload, not thousands of rows to report. */
+#define MAX_TEMPLATES         65536
+#define MAX_TRACKED_TEMPLATES 64
+/* {RAND} and {SEQ} placeholders in one template */
+#define MAX_PLACEHOLDERS      1024
 #define WARMUP_MIN_MS         100    /* warmup lasts at least this long... */
 #define WARMUP_MAX_MS         10000  /* ...and waits this long at most for
                                         connections still being set up */

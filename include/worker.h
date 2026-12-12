@@ -38,7 +38,8 @@ typedef struct {
     char *pipeline_buf;   /* pipeline_depth copies concatenated */
     int   request_len;    /* single request length */
     int   pipeline_len;   /* pipeline_depth * request_len */
-    placeholder_t ph;     /* {RAND} or {SEQ} placeholder (ph.type == SUB_NONE if none) */
+    placeholder_t *ph;    /* its {RAND} and {SEQ} placeholders, in byte order... */
+    int   num_ph;         /* ...and how many: 0 = sent as it is, never copied */
 } request_tpl_t;
 
 typedef struct gc_conn {
@@ -46,6 +47,8 @@ typedef struct gc_conn {
     uint16_t         gen;            /* generation counter for stale CQE detection */
     conn_state_t     state;
     int              tpl_idx;        /* which request template this conn uses */
+    int              stat_idx;       /* where its responses count: tpl_idx, or the
+                                        untracked slot past MAX_TRACKED_TEMPLATES */
     int              pipeline_inflight;
     http_parser_t    parser;
     ws_parser_t      ws_parser;
@@ -250,6 +253,12 @@ typedef struct worker {
        moves threads it hasn't pinned from CPU to CPU, and a reading then names
        no thread; with every thread busy, each stays put. 0 otherwise. */
     uint64_t                  burst_interval_ns;
+
+    /* --seed: each connection's RNG starts from the seed and the
+       connection's global index alone, so a run with the same seed sends the
+       same placeholder values; seed_set 0 keeps the clock in the mix */
+    uint64_t                  seed;
+    int                       seed_set;
 } worker_t;
 
 /* Initialize worker (must be called from worker thread for SINGLE_ISSUER) */
@@ -269,7 +278,7 @@ void worker_init(worker_t *w, int id,
                  int ramp_floor, uint64_t ramp_up_ns, double ramp_frac,
                  uint64_t slot_ns, uint64_t slot_base_ns, int spread_slots,
                  int skew_looks, int cost_heavy, int cost_total,
-                 volatile int *running);
+                 uint64_t seed, int seed_set, volatile int *running);
 
 /* Main event loop — blocks until *running == 0 */
 void worker_loop(worker_t *w);

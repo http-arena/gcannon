@@ -48,8 +48,10 @@ typedef struct worker_stats {
     uint32_t overflow;
     uint64_t latency_count;
     uint64_t latency_sum_us;
-    uint64_t tpl_responses[MAX_TEMPLATES];
-    uint64_t tpl_responses_2xx[MAX_TEMPLATES];
+    /* indexed by a connection's stat_idx: its template, or with more than
+       MAX_TRACKED_TEMPLATES templates the last slot, which nothing reports */
+    uint64_t tpl_responses[MAX_TRACKED_TEMPLATES + 1];
+    uint64_t tpl_responses_2xx[MAX_TRACKED_TEMPLATES + 1];
     latency_hist_t *tpl_latency;   /* per-template histograms (NULL if disabled) */
     int             num_tpl_latency;
     /* --rate only. A paced request is sent at its scheduled time or as soon
