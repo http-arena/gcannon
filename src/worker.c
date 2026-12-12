@@ -63,6 +63,16 @@ static inline void fire_ws_upgrade(worker_t *w, gc_conn_t *c, const int conn_idx
     c->send_buf   = w->ws_upgrade_buf;
 }
 
+/* splitmix64's finalizer: spreads a seed and a connection index over all 64
+   bits, so neighbouring connections' xorshift64 streams don't start alike */
+static inline uint64_t splitmix64(uint64_t x)
+{
+    x += 0x9E3779B97F4A7C15ULL;
+    x = (x ^ (x >> 30)) * 0xBF58476D1CE4E5B9ULL;
+    x = (x ^ (x >> 27)) * 0x94D049BB133111EBULL;
+    return x ^ (x >> 31);
+}
+
 /* Fast xorshift64 PRNG — one per connection, no shared state */
 static inline uint64_t xorshift64(uint64_t *state)
 {
@@ -121,10 +131,10 @@ static inline int fire_requests_at(worker_t *w, gc_conn_t *c, int conn_idx, int 
     } else {
         const request_tpl_t *tpl = &w->templates[c->tpl_idx];
 
-        if (tpl->ph.type != SUB_NONE) {
-            /* Template has a placeholder — copy to scratch buffer and
-             * substitute the value before sending. Each pipelined copy
-             * in the batch gets its own substituted value. */
+        if (tpl->num_ph) {
+            /* Template has placeholders — copy to scratch buffer and
+             * substitute every one before sending, each with a value of its
+             * own. Each pipelined copy in the batch gets its own values. */
             send_len = count * tpl->request_len;
 
             /* Ensure scratch buffer is large enough */
@@ -141,14 +151,17 @@ static inline int fire_requests_at(worker_t *w, gc_conn_t *c, int conn_idx, int 
                 char *dst = c->scratch_buf + k * tpl->request_len;
                 memcpy(dst, tpl->pipeline_buf, tpl->request_len);
 
-                uint64_t val;
-                if (tpl->ph.type == SUB_RAND) {
-                    uint64_t range = tpl->ph.max - tpl->ph.min + 1;
-                    val = tpl->ph.min + (xorshift64(&c->rng_state) % range);
-                } else { /* SUB_SEQ */
-                    val = atomic_fetch_add(&((request_tpl_t *)tpl)->ph.seq, 1);
+                for (int j = 0; j < tpl->num_ph; j++) {
+                    placeholder_t *ph = &tpl->ph[j];
+                    uint64_t val;
+                    if (ph->type == SUB_RAND) {
+                        const uint64_t range = ph->max - ph->min + 1;
+                        val = ph->min + (xorshift64(&c->rng_state) % range);
+                    } else { /* SUB_SEQ */
+                        val = atomic_fetch_add(&ph->seq, 1);
+                    }
+                    write_padded(dst + ph->offset, ph->width, val);
                 }
-                write_padded(dst + tpl->ph.offset, tpl->ph.width, val);
             }
             buf = c->scratch_buf;
         } else {
@@ -527,17 +540,25 @@ static int start_connect(worker_t *w, const int conn_idx)
         } else {
             c->tpl_idx = (w->conn_offset + conn_idx) % w->num_templates;
         }
-        /* Seed per-connection RNG for {RAND} placeholders. Mix thread
-         * id, connection index, and a time component so each connection
-         * gets a unique stream. */
-        c->rng_state = (uint64_t)(w->id + 1) * 6364136223846793005ULL
-                      + (uint64_t)(conn_idx + 1) * 1442695040888963407ULL
-                      + (uint64_t)clock();
+        /* Seed per-connection RNG for {RAND} placeholders. Without --seed,
+         * mix thread id, connection index, and a time component so each
+         * connection gets a unique stream. With it, the seed and the
+         * connection's global index alone: the same seed gives connection g
+         * the same values on every run, whatever -t is. */
+        if (w->seed_set)
+            c->rng_state = splitmix64(w->seed ^ splitmix64((uint64_t)(w->conn_offset + conn_idx)));
+        else
+            c->rng_state = (uint64_t)(w->id + 1) * 6364136223846793005ULL
+                          + (uint64_t)(conn_idx + 1) * 1442695040888963407ULL
+                          + (uint64_t)clock();
         if (c->rng_state == 0) c->rng_state = 1;
     } else if (w->cost_total == 0) {
         /* Reconnect — rotate to next template (--skew-cost keeps its own) */
         c->tpl_idx = (c->tpl_idx + 1) % w->num_templates;
     }
+    /* Past MAX_TRACKED_TEMPLATES templates nothing is reported per template,
+       so every connection counts into the one slot left over */
+    c->stat_idx = w->num_templates <= MAX_TRACKED_TEMPLATES ? c->tpl_idx : MAX_TRACKED_TEMPLATES;
     c->pipeline_inflight = 0;
     c->send_inflight = 0;
     c->send_total = 0;
@@ -888,6 +909,8 @@ void worker_init(worker_t *w,
                  const int skew_looks,
                  const int cost_heavy,
                  const int cost_total,
+                 const uint64_t seed,
+                 const int seed_set,
                  volatile int *running)
 {
     memset(w, 0, sizeof(*w));
@@ -918,6 +941,8 @@ void worker_init(worker_t *w,
     w->skew_looks        = skew_looks;
     w->cost_heavy        = cost_heavy;   /* before the first connect below */
     w->cost_total        = cost_total;
+    w->seed              = seed;         /* before the first connect, too */
+    w->seed_set          = seed_set;
     w->conn_target       = conn_target > 0 && conn_target < num_active
                          ? conn_target : num_active;
     w->ramp_p99_us       = ramp_p99_us;
@@ -1262,6 +1287,7 @@ static void skew_switch(worker_t *w)
         gc_conn_t *c = &w->conns[i];
         if (c->state == CONN_ACTIVE) {
             c->tpl_idx = w->quiet[i] ? 0 : 1;
+            c->stat_idx = c->tpl_idx;
             continue;
         }
         if (c->state != CONN_CLOSED) {
@@ -1741,7 +1767,7 @@ void worker_loop(worker_t *w)
 
                 for (int j = 0; j < completed; j++) {
                     w->stats.responses++;
-                    w->stats.tpl_responses[c->tpl_idx]++;
+                    w->stats.tpl_responses[c->stat_idx]++;
                     if (c->pipeline_inflight > 0)
                         c->pipeline_inflight--;
                     else
@@ -1750,7 +1776,7 @@ void worker_loop(worker_t *w)
 
                     if (w->ws_mode) {
                         w->stats.status_2xx++;
-                        w->stats.tpl_responses_2xx[c->tpl_idx]++;
+                        w->stats.tpl_responses_2xx[c->stat_idx]++;
                     }
 
                     if (c->send_time_head < c->send_time_tail) {
@@ -1774,7 +1800,7 @@ void worker_loop(worker_t *w)
                     w->stats.status_4xx   += c->parser.cls_4xx;
                     w->stats.status_5xx   += c->parser.cls_5xx;
                     w->stats.status_other += c->parser.cls_other;
-                    w->stats.tpl_responses_2xx[c->tpl_idx] += c->parser.cls_2xx;
+                    w->stats.tpl_responses_2xx[c->stat_idx] += c->parser.cls_2xx;
                 }
 
                 return_buffer(w, bid);

@@ -46,6 +46,8 @@ gcannon http://localhost:8080 --raw get.raw,post.raw -c 256 -t 4 -d 5s
 | `-r` | unlimited | Requests per connection (reconnects after N) |
 | `-s` | 200 | Expected HTTP status code |
 | `--raw` | | Comma-separated raw request files |
+| `--raw-dir` | | Every regular file in this directory whose name does not start with `.`, sorted by name, one template each (up to 65,536). Instead of `--raw`. See [Thousands of templates](#thousands-of-templates---raw-dir) |
+| `--seed` | | Seed the placeholders' random values (an unsigned 64-bit integer): with the same seed, a connection sends the same values on every run |
 | `--ws` | | WebSocket echo mode |
 | `--ws-msg` | `hello` | WebSocket message payload |
 | `--tui` | | TUI mode: progress bar, live sparkline, colored results |
@@ -53,7 +55,7 @@ gcannon http://localhost:8080 --raw get.raw,post.raw -c 256 -t 4 -d 5s
 | `-b` | 10 | Histogram buckets in TUI mode (adaptive, max 100) |
 | `--recv-buf` | 4096 | Receive buffer size in bytes (min 512). Each worker allocates 4096 buffers of this size. Larger values suit big responses; smaller values save memory. |
 | `--cqe-latency` | | Measure latency at CQE arrival instead of after response parsing |
-| `--per-tpl-latency` | | Per-template latency histograms (with `--raw` and multiple templates) |
+| `--per-tpl-latency` | | Per-template latency histograms (with `--raw` and 2 to 64 templates) |
 | `--rate` | closed loop | Fixed total request rate (req/s), paced per connection; latency counts from each request's scheduled time. Needs `-p 1` and no `-r`. See [Fixed-rate mode](#fixed-rate-mode---rate) |
 | `--addr-span` | 1 | Spread connections over N consecutive IPv4 addresses from the target's (`127.0.0.1`, `.2`, ...): one source address holds at most ~64K connections to one destination |
 | `--connect-limit` | all at once | First connection attempts in flight per thread, over `https://` until the TLS handshake is done; each one that finishes starts the next |
@@ -113,8 +115,9 @@ The width of the emitted value equals `digits(start)`, so the counter can grow w
 - `{SEQ}` values are written at `digits(start)` width — no leading zeros, so `{SEQ:start}` is safe inside JSON number fields.
 - `{RAND}` uses per-connection state — no atomic operations, no lock contention
 - `{SEQ}` uses a single `atomic_fetch_add` per request — ~10 ns overhead
-- One placeholder per template (first `{RAND:` or `{SEQ:` found)
-- Each template uses a per-connection scratch buffer (memcpy + overwrite at the placeholder offset before each send)
+- **Up to 1,024 placeholders per template**, anywhere in it, the request line included. Each is substituted on every request with a value of its own: two `{RAND}`s draw two numbers, and every `{SEQ}` keeps its own counter. More than 1,024 is refused
+- A template with placeholders is copied to a per-connection scratch buffer before each send, and every placeholder overwritten there. A template without any is sent as it is, never copied
+- **`--seed <n>`** makes the `{RAND}` values repeatable: each connection's generator starts from the seed and the connection's index alone (not its thread, nor the clock), so a connection sends the same values on every run with the same seed, whatever `-t` is. Without it, the clock goes into the mix and every run differs
 
 ### CRUD example
 
@@ -131,6 +134,18 @@ Where:
 - `crud-delete.raw`: `DELETE /crud/{RAND:50000:100000}` — deletes random rows (second half)
 
 Each request hits a different ID. No contention, no exhaustion, no 404 storms.
+
+### Thousands of templates (`--raw-dir`)
+
+```bash
+# 4,096 request bodies, each with its own random values on every request,
+# the same values on every run
+gcannon http://127.0.0.1:8080 --raw-dir bodies/ -c 4096 -t 64 -d 15s -r 25 --seed 12345
+```
+
+`--raw-dir` loads every regular file in the directory whose name does not start with `.`, sorted by name in byte order, one template each: the same templates in the same order on any machine. It takes up to 65,536, and can't be combined with `--raw`. Connections take them as they take `--raw`'s: connection *g* starts on template *g* mod the count, and moves to the next each time it reopens (with `-r`, after its last request).
+
+A run with that many templates is one workload over many bodies, so nothing is reported per template once there are more than 64: the `Per-template` lines and `--json`'s `per_template` are left out, and `--per-tpl-latency` is refused (each template's histogram is ~234 KB a thread).
 
 ## Modes
 

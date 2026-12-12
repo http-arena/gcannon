@@ -584,8 +584,8 @@ void tui_print_results(const worker_stats_t *s, double elapsed_sec,
         printf("  " RED "Errors: connect %lu, read %lu, timeout %lu" RST "\n",
                s->connect_errors, s->read_errors, s->timeouts);
 
-    /* ── per-template ── */
-    if (num_templates > 1) {
+    /* ── per-template (up to MAX_TRACKED_TEMPLATES) ── */
+    if (num_templates > 1 && num_templates <= MAX_TRACKED_TEMPLATES) {
         printf("  " GRAY "Per-template: ");
         for (int i = 0; i < num_templates; i++) {
             if (i > 0) printf(", ");
@@ -617,7 +617,7 @@ void tui_print_results(const worker_stats_t *s, double elapsed_sec,
             const latency_hist_t *h = &s->tpl_latency[i];
             if (h->count == 0) continue;
             char a[32], p5[32], p99b[32], p999b[32];
-            char label[11];
+            char label[16];   /* "#" and any int, without gcc's truncation warning */
             snprintf(label, sizeof(label), "#%d", i);
             fmt_latency(a,     sizeof(a),     h->count ? h->sum_us / h->count : 0);
             fmt_latency(p5,    sizeof(p5),    hist_percentile(h, 0.50));

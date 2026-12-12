@@ -89,7 +89,7 @@ void stats_merge(worker_stats_t *dst, const worker_stats_t *src)
     if (src->paced_lag_max_us > dst->paced_lag_max_us)
         dst->paced_lag_max_us = src->paced_lag_max_us;
 
-    for (int i = 0; i < MAX_TEMPLATES; i++) {
+    for (int i = 0; i <= MAX_TRACKED_TEMPLATES; i++) {
         dst->tpl_responses[i] += src->tpl_responses[i];
         dst->tpl_responses_2xx[i] += src->tpl_responses_2xx[i];
     }
@@ -243,7 +243,9 @@ void stats_print(const worker_stats_t *s, double elapsed_sec, int num_templates,
                s->connect_errors, s->read_errors, s->timeouts);
     }
 
-    if (num_templates > 1) {
+    /* Past MAX_TRACKED_TEMPLATES the run is one workload over many bodies,
+       and nothing is counted per template */
+    if (num_templates > 1 && num_templates <= MAX_TRACKED_TEMPLATES) {
         printf("  Per-template: ");
         for (int i = 0; i < num_templates; i++) {
             if (i > 0) printf(",");
@@ -341,7 +343,7 @@ void stats_print_json(const worker_stats_t *s, double elapsed_sec,
 
     printf("  \"reconnects\": %lu", s->reconnects);
 
-    if (num_templates > 1) {
+    if (num_templates > 1 && num_templates <= MAX_TRACKED_TEMPLATES) {
         printf(",\n  \"per_template\": [");
         for (int i = 0; i < num_templates; i++) {
             if (i > 0) printf(",");

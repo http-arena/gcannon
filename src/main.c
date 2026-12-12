@@ -12,6 +12,9 @@
 #include <limits.h>
 #include <fcntl.h>
 #include <time.h>
+#include <ctype.h>
+#include <dirent.h>
+#include <sys/stat.h>
 
 #include "constants.h"
 #include "worker.h"
@@ -63,6 +66,8 @@ typedef struct thread_ctx {
     int              skew_looks;      /* --skew: readings per connection, 0 = off */
     int              cost_heavy;      /* --skew-cost: connections on the second template... */
     int              cost_total;      /* ...out of these; 0 = off */
+    uint64_t         seed;            /* --seed, if seed_set */
+    int              seed_set;
 } thread_ctx_t;
 
 /* ── URL parser ────────────────────────────────────────────────────── */
@@ -129,97 +134,129 @@ static int count_digits(uint64_t n)
 }
 
 /*
- * Scan raw template bytes for a single {RAND:min:max} or {SEQ:start}
- * placeholder. If found, replace it in-place with zero-padded digits
- * and populate ph. Returns 0 on success, -1 on parse error.
- * The buffer may be resized if the placeholder text and the padded
- * width differ — caller must use the returned buf/len.
+ * Scan raw template bytes for every {RAND:min:max} and {SEQ:start}
+ * placeholder, up to MAX_PLACEHOLDERS. Each is replaced in place with
+ * zero-padded digits of its width and recorded in *out, in byte order, at
+ * its offset in the final buffer. The buffer is reallocated when a
+ * placeholder's text and its width differ - the caller must use the
+ * returned buf/len, which stay NUL-terminated. *out is NULL and *num 0 when
+ * there are none. Returns 0 on success, -1 on a parse error or too many.
  */
-static int scan_placeholder(char **buf, int *len, placeholder_t *ph)
+static int scan_placeholders(char **buf, int *len, placeholder_t **out, int *num,
+                             const char *path)
 {
-    memset(ph, 0, sizeof(*ph));
-    ph->type = SUB_NONE;
+    placeholder_t *phs = NULL;
+    int n = 0, cap = 0, from = 0;
+    *out = NULL;
+    *num = 0;
 
-    /* find {RAND: or {SEQ: */
-    char *p = NULL;
-    for (int i = 0; i < *len - 5; i++) {
-        if ((*buf)[i] == '{' &&
-            (memcmp(*buf + i, "{RAND:", 6) == 0 ||
-             memcmp(*buf + i, "{SEQ:",  5) == 0)) {
-            p = *buf + i;
-            break;
+    for (;;) {
+        /* find the next {RAND: or {SEQ: */
+        int at = -1;
+        for (int i = from; i < *len - 5; i++) {
+            if ((*buf)[i] == '{' &&
+                (memcmp(*buf + i, "{RAND:", 6) == 0 ||
+                 memcmp(*buf + i, "{SEQ:",  5) == 0)) {
+                at = i;
+                break;
+            }
         }
-    }
-    if (!p) return 0; /* no placeholder */
+        if (at < 0) break;
 
-    /* find closing } */
-    char *end = memchr(p, '}', *len - (int)(p - *buf));
-    if (!end) {
-        fprintf(stderr, "Error: unclosed placeholder in raw template\n");
-        return -1;
-    }
-
-    int ph_start = (int)(p - *buf);
-    int ph_len   = (int)(end - p) + 1; /* includes { and } */
-
-    /* parse type and params */
-    char tmp[128];
-    int tlen = ph_len < (int)sizeof(tmp) ? ph_len : (int)sizeof(tmp) - 1;
-    memcpy(tmp, p, tlen);
-    tmp[tlen] = '\0';
-
-    if (strncmp(tmp, "{RAND:", 6) == 0) {
-        ph->type = SUB_RAND;
-        uint64_t mn = 0, mx = 0;
-        if (sscanf(tmp, "{RAND:%lu:%lu}", &mn, &mx) != 2 || mx < mn) {
-            fprintf(stderr, "Error: bad {RAND:min:max} syntax: %s\n", tmp);
+        if (n == MAX_PLACEHOLDERS) {
+            fprintf(stderr, "Error: '%s' has more than %d placeholders\n",
+                    path, MAX_PLACEHOLDERS);
+            free(phs);
             return -1;
         }
-        ph->min = mn;
-        ph->max = mx;
-        ph->width = count_digits(mx);
-    } else if (strncmp(tmp, "{SEQ:", 5) == 0) {
-        ph->type = SUB_SEQ;
-        uint64_t start = 0;
-        if (sscanf(tmp, "{SEQ:%lu}", &start) != 1) {
-            fprintf(stderr, "Error: bad {SEQ:start} syntax: %s\n", tmp);
+        if (n == cap) {
+            cap = cap ? cap * 2 : 8;
+            placeholder_t *grown = realloc(phs, (size_t)cap * sizeof(*phs));
+            if (!grown) {
+                fprintf(stderr, "Error: out of memory\n");
+                free(phs);
+                return -1;
+            }
+            phs = grown;
+        }
+        placeholder_t *ph = &phs[n];
+        memset(ph, 0, sizeof(*ph));
+
+        /* find closing } */
+        const char *p = *buf + at;
+        const char *end = memchr(p, '}', *len - at);
+        if (!end) {
+            fprintf(stderr, "Error: unclosed placeholder in '%s'\n", path);
+            free(phs);
             return -1;
         }
-        ph->min = start;
-        ph->max = 0;
-        atomic_store(&ph->seq, start);
-        /* Width matches digits(start) so the first emitted value has no
-         * leading zeros. JSON number fields reject leading zeros per
-         * RFC 8259, so anything else silently corrupts POST bodies.
-         * Users who need the counter to grow past 10^digits(start)
-         * must pick a start with enough digit headroom — e.g.
-         * {SEQ:10000001} covers ~89M increments with 8-digit width. */
-        ph->width = count_digits(start);
-    } else {
-        return 0;
+        const int ph_len = (int)(end - p) + 1; /* includes { and } */
+
+        /* parse type and params */
+        char tmp[128];
+        const int tlen = ph_len < (int)sizeof(tmp) ? ph_len : (int)sizeof(tmp) - 1;
+        memcpy(tmp, p, tlen);
+        tmp[tlen] = '\0';
+
+        if (strncmp(tmp, "{RAND:", 6) == 0) {
+            ph->type = SUB_RAND;
+            uint64_t mn = 0, mx = 0;
+            if (sscanf(tmp, "{RAND:%lu:%lu}", &mn, &mx) != 2 || mx < mn) {
+                fprintf(stderr, "Error: bad {RAND:min:max} syntax in '%s': %s\n", path, tmp);
+                free(phs);
+                return -1;
+            }
+            ph->min = mn;
+            ph->max = mx;
+            ph->width = count_digits(mx);
+        } else {
+            ph->type = SUB_SEQ;
+            uint64_t start = 0;
+            if (sscanf(tmp, "{SEQ:%lu}", &start) != 1) {
+                fprintf(stderr, "Error: bad {SEQ:start} syntax in '%s': %s\n", path, tmp);
+                free(phs);
+                return -1;
+            }
+            ph->min = start;
+            ph->max = 0;
+            atomic_store(&ph->seq, start);
+            /* Width matches digits(start) so the first emitted value has no
+             * leading zeros. JSON number fields reject leading zeros per
+             * RFC 8259, so anything else silently corrupts POST bodies.
+             * Users who need the counter to grow past 10^digits(start)
+             * must pick a start with enough digit headroom — e.g.
+             * {SEQ:10000001} covers ~89M increments with 8-digit width. */
+            ph->width = count_digits(start);
+        }
+        ph->offset = at;
+
+        /* replace the placeholder text with zero-padded digits; when its
+           length and the width differ, the rest of the buffer moves */
+        const int delta = ph->width - ph_len;
+        if (delta != 0) {
+            const int new_len = *len + delta;
+            char *new_buf = malloc((size_t)new_len + 1);
+            if (!new_buf) {
+                fprintf(stderr, "Error: out of memory\n");
+                free(phs);
+                return -1;
+            }
+            memcpy(new_buf, *buf, at);
+            memset(new_buf + at, '0', ph->width);
+            memcpy(new_buf + at + ph->width, *buf + at + ph_len, *len - at - ph_len);
+            new_buf[new_len] = '\0';
+            free(*buf);
+            *buf = new_buf;
+            *len = new_len;
+        } else {
+            memset(*buf + at, '0', ph->width);
+        }
+        from = at + ph->width;
+        n++;
     }
 
-    ph->offset = ph_start;
-
-    /* replace placeholder text with zero-padded digits in the buffer.
-     * If ph_len != ph->width, we need to shift the rest of the buffer. */
-    int delta = ph->width - ph_len;
-    int new_len = *len + delta;
-    if (delta != 0) {
-        char *new_buf = malloc(new_len);
-        if (!new_buf) return -1;
-        memcpy(new_buf, *buf, ph_start);
-        memset(new_buf + ph_start, '0', ph->width);
-        memcpy(new_buf + ph_start + ph->width,
-               *buf + ph_start + ph_len,
-               *len - ph_start - ph_len);
-        free(*buf);
-        *buf = new_buf;
-        *len = new_len;
-    } else {
-        memset(*buf + ph_start, '0', ph->width);
-    }
-
+    *out = phs;
+    *num = n;
     return 0;
 }
 
@@ -235,7 +272,8 @@ static char *load_file(const char *path, int *out_len)
     fseek(f, 0, SEEK_END);
     const long sz = ftell(f);
     fseek(f, 0, SEEK_SET);
-    char *buf = malloc(sz);
+    /* one byte more, NUL: the Host header fallback reads it with strstr */
+    char *buf = malloc(sz + 1);
     if (!buf) {
         fprintf(stderr, "Error: out of memory reading '%s'\n", path);
         fclose(f);
@@ -248,8 +286,111 @@ static char *load_file(const char *path, int *out_len)
         return NULL;
     }
     fclose(f);
+    buf[sz] = '\0';
     *out_len = (int)sz;
     return buf;
+}
+
+/* A template's buffers */
+static void free_template(request_tpl_t *tpl)
+{
+    free(tpl->pipeline_buf);
+    free(tpl->ph);
+}
+
+static void free_paths(char **paths, const int n)
+{
+    for (int i = 0; i < n; i++)
+        free(paths[i]);
+    free(paths);
+}
+
+static int cmp_str(const void *a, const void *b)
+{
+    return strcmp(*(char *const *)a, *(char *const *)b);
+}
+
+/* --raw: the comma-separated list, empty fields skipped */
+static int split_raw_list(const char *list, char ***out, int *count)
+{
+    char **paths = NULL;
+    int n = 0, cap = 0;
+    char *dup = strdup(list);
+    if (!dup) { fprintf(stderr, "Error: out of memory\n"); return -1; }
+    char *saveptr;
+    for (char *tok = strtok_r(dup, ",", &saveptr); tok; tok = strtok_r(NULL, ",", &saveptr)) {
+        if (n == MAX_TEMPLATES) {
+            fprintf(stderr, "Error: at most %d --raw templates supported (got more)\n",
+                    MAX_TEMPLATES);
+            free(dup); free_paths(paths, n);
+            return -1;
+        }
+        if (n == cap) {
+            cap = cap ? cap * 2 : 16;
+            char **grown = realloc(paths, (size_t)cap * sizeof(*paths));
+            if (!grown) { fprintf(stderr, "Error: out of memory\n"); free(dup); free_paths(paths, n); return -1; }
+            paths = grown;
+        }
+        if (!(paths[n] = strdup(tok))) {
+            fprintf(stderr, "Error: out of memory\n");
+            free(dup); free_paths(paths, n);
+            return -1;
+        }
+        n++;
+    }
+    free(dup);
+    *out = paths;
+    *count = n;
+    return 0;
+}
+
+/* --raw-dir: every regular file in the directory whose name does not start
+   with '.', sorted by name in byte order - so a run takes the same templates
+   in the same order on any machine and any filesystem */
+static int list_raw_dir(const char *dir, char ***out, int *count)
+{
+    DIR *d = opendir(dir);
+    if (!d) {
+        fprintf(stderr, "Error: --raw-dir: cannot open '%s' (%s)\n", dir, strerror(errno));
+        return -1;
+    }
+    char **paths = NULL;
+    int n = 0, cap = 0;
+    const size_t dlen = strlen(dir);
+    struct dirent *e;
+    while ((e = readdir(d))) {
+        if (e->d_name[0] == '.')
+            continue;
+        const size_t plen = dlen + 1 + strlen(e->d_name) + 1;
+        char *path = malloc(plen);
+        if (!path) { fprintf(stderr, "Error: out of memory\n"); closedir(d); free_paths(paths, n); return -1; }
+        snprintf(path, plen, "%s/%s", dir, e->d_name);
+        struct stat st;
+        if (stat(path, &st) != 0 || !S_ISREG(st.st_mode)) {
+            free(path);
+            continue;
+        }
+        if (n == MAX_TEMPLATES) {
+            fprintf(stderr, "Error: --raw-dir %s holds more than %d templates\n", dir, MAX_TEMPLATES);
+            free(path); closedir(d); free_paths(paths, n);
+            return -1;
+        }
+        if (n == cap) {
+            cap = cap ? cap * 2 : 256;
+            char **grown = realloc(paths, (size_t)cap * sizeof(*paths));
+            if (!grown) { fprintf(stderr, "Error: out of memory\n"); free(path); closedir(d); free_paths(paths, n); return -1; }
+            paths = grown;
+        }
+        paths[n++] = path;
+    }
+    closedir(d);
+    /* the same directory prefix on every path: their order is the names'.
+       An empty directory leaves paths NULL, which qsort may not be given */
+    if (n > 1)
+        qsort(paths, n, sizeof(*paths), cmp_str);
+    *out = paths;
+    *count = n;
+    return 0;
 }
 
 static int build_pipeline_from_raw(const char *raw, int raw_len,
@@ -287,7 +428,8 @@ static void *worker_thread(void *arg)
                 ctx->num_active, ctx->active_offset, ctx->total_active,
                 ctx->ramp_floor, ctx->ramp_up_ns, ctx->ramp_frac,
                 ctx->slot_ns, ctx->slot_base_ns, ctx->spread_slots,
-                ctx->skew_looks, ctx->cost_heavy, ctx->cost_total, &g_running);
+                ctx->skew_looks, ctx->cost_heavy, ctx->cost_total,
+                ctx->seed, ctx->seed_set, &g_running);
     worker_loop(&ctx->worker);
     worker_close_all(&ctx->worker);
     return NULL;
@@ -1269,6 +1411,9 @@ int main(int argc, char **argv)
     const char *ws_message = "hello";
     const char *url = NULL;
     const char *raw_files = NULL;
+    const char *raw_dir = NULL;                 /* --raw-dir: every file in it, one template each */
+    uint64_t seed = 0;                          /* --seed: the same placeholder values every run */
+    int seed_set = 0;
 
     /* Parse CLI args */
     for (int i = 1; i < argc; i++) {
@@ -1288,6 +1433,19 @@ int main(int argc, char **argv)
             expected_status = atoi(argv[++i]);
         } else if ((strcmp(argv[i], "--raw") == 0 || strcmp(argv[i], "-R") == 0) && i + 1 < argc) {
             raw_files = argv[++i];
+        } else if (strcmp(argv[i], "--raw-dir") == 0 && i + 1 < argc) {
+            raw_dir = argv[++i];
+        } else if (strcmp(argv[i], "--seed") == 0 && i + 1 < argc) {
+            const char *v = argv[++i];
+            char *end = NULL;
+            errno = 0;
+            const unsigned long long n = isdigit((unsigned char)v[0]) ? strtoull(v, &end, 10) : 0;
+            if (!isdigit((unsigned char)v[0]) || !end || *end || errno == ERANGE) {
+                fprintf(stderr, "Error: --seed takes an unsigned 64-bit integer (got '%s')\n", v);
+                return 1;
+            }
+            seed = (uint64_t)n;
+            seed_set = 1;
         } else if (strcmp(argv[i], "--ws") == 0) {
             ws_mode = 1;
         } else if (strcmp(argv[i], "--ws-msg") == 0 && i + 1 < argc) {
@@ -1396,7 +1554,7 @@ int main(int argc, char **argv)
         } else {
             fprintf(stderr, "Usage: gcannon <url> -c <conns> -t <threads> "
                             "-d <duration> [-p <pipeline>] [-r <req/conn>] "
-                            "[-s <status>] [-R|--raw file1,file2,...] "
+                            "[-s <status>] [-R|--raw file1,file2,...|--raw-dir <dir>] [--seed <n>] "
                             "[--ws [--ws-msg <message>]] [--tui] [--json] [-b <buckets>] "
                             "[--recv-buf <bytes>] [--cqe-latency] [--rate <req/s>] "
                             "[--addr-span <n>] [--connect-limit <n>] "
@@ -1410,10 +1568,14 @@ int main(int argc, char **argv)
         }
     }
 
-    if (!url && !raw_files) {
+    if (raw_files && raw_dir) {
+        fprintf(stderr, "Error: --raw and --raw-dir cannot be combined\n");
+        return 1;
+    }
+    if (!url && !raw_files && !raw_dir) {
         fprintf(stderr, "Usage: gcannon <url> -c <conns> -t <threads> "
                         "-d <duration> [-p <pipeline>] [-r <req/conn>] "
-                        "[-R|--raw file1,file2,...] [--tui] [--json]\n");
+                        "[-R|--raw file1,file2,...|--raw-dir <dir>] [--tui] [--json]\n");
         return 1;
     }
 
@@ -1701,33 +1863,32 @@ int main(int argc, char **argv)
     request_tpl_t *templates = NULL;
     int num_templates = 0;
 
-    if (raw_files) {
-        /* Count commas to get number of files */
-        int count = 1;
-        for (const char *p = raw_files; *p; p++)
-            if (*p == ',') count++;
-
-        /* worker_stats_t indexes tpl_responses[]/tpl_responses_2xx[] by
-           template, and both are fixed at MAX_TEMPLATES. Going past that
-           writes over the adjacent tpl_latency pointer. */
-        if (count > MAX_TEMPLATES) {
-            fprintf(stderr, "Error: at most %d --raw templates supported "
-                            "(got %d)\n", MAX_TEMPLATES, count);
+    if (raw_files || raw_dir) {
+        /* --raw's list, or every template file in --raw-dir */
+        char **paths = NULL;
+        int count = 0;
+        if ((raw_dir ? list_raw_dir(raw_dir, &paths, &count)
+                     : split_raw_list(raw_files, &paths, &count)) != 0)
+            return 1;
+        /* strtok_r skips empty fields, so --raw "" and --raw ",,," both get
+           here with nothing loaded. num_templates is a divisor in
+           start_connect's template assignment, so zero is a SIGFPE. */
+        if (count == 0) {
+            if (raw_dir)
+                fprintf(stderr, "Error: --raw-dir %s holds no template files\n", raw_dir);
+            else
+                fprintf(stderr, "Error: --raw listed no template files\n");
+            free(paths);
             return 1;
         }
 
         templates = calloc(count, sizeof(request_tpl_t));
-        if (!templates) { fprintf(stderr, "Error: out of memory\n"); return 1; }
+        if (!templates) { fprintf(stderr, "Error: out of memory\n"); free_paths(paths, count); return 1; }
 
-        /* Parse comma-separated file list */
-        char *files_dup = strdup(raw_files);
-        if (!files_dup) { fprintf(stderr, "Error: out of memory\n"); return 1; }
-        char *saveptr;
-        char *tok = strtok_r(files_dup, ",", &saveptr);
-        while (tok) {
+        for (int f = 0; f < count; f++) {
             int raw_len;
-            char *raw = load_file(tok, &raw_len);
-            if (!raw) { free(files_dup); return 1; }
+            char *raw = load_file(paths[f], &raw_len);
+            if (!raw) { free_paths(paths, count); return 1; }
 
             /* If no URL was given, extract host:port from the first raw file's Host header */
             if (!url && num_templates == 0) {
@@ -1751,36 +1912,25 @@ int main(int argc, char **argv)
                         struct hostent *he = gethostbyname(host);
                         if (!he) {
                             fprintf(stderr, "Error: cannot resolve host '%s'\n", host);
-                            free(files_dup); return 1;
+                            free(raw); free_paths(paths, count); return 1;
                         }
                         memcpy(&addr.sin_addr, he->h_addr_list[0], he->h_length);
                     }
                 }
             }
 
-            /* Scan for {RAND:min:max} or {SEQ:start} placeholder.
-             * Modifies raw in-place (may realloc) and populates .ph */
-            placeholder_t ph;
-            if (scan_placeholder(&raw, &raw_len, &ph) != 0) {
-                free(raw); free(files_dup); return 1;
+            /* Every {RAND:min:max} and {SEQ:start} placeholder: substituted in
+             * place (may reallocate raw), and listed in the template */
+            request_tpl_t *tpl = &templates[num_templates];
+            if (scan_placeholders(&raw, &raw_len, &tpl->ph, &tpl->num_ph, paths[f]) != 0) {
+                free(raw); free_paths(paths, count); return 1;
             }
 
-            build_pipeline_from_raw(raw, raw_len, pipeline_depth, &templates[num_templates]);
-            templates[num_templates].ph = ph;
+            build_pipeline_from_raw(raw, raw_len, pipeline_depth, tpl);
             num_templates++;
             free(raw);
-            tok = strtok_r(NULL, ",", &saveptr);
         }
-        free(files_dup);
-
-        /* strtok_r skips empty fields, so --raw "" and --raw ",,," both get
-           here with nothing loaded. num_templates is a divisor in
-           start_connect's template assignment, so zero is a SIGFPE. */
-        if (num_templates == 0) {
-            fprintf(stderr, "Error: --raw listed no template files\n");
-            free(templates);
-            return 1;
-        }
+        free_paths(paths, count);
     } else {
         /* Build GET request from URL */
         templates = calloc(1, sizeof(request_tpl_t));
@@ -1797,6 +1947,15 @@ int main(int argc, char **argv)
         templates[0].pipeline_buf = pipeline_buf;
         templates[0].request_len  = request_len;
         templates[0].pipeline_len = request_len * pipeline_depth;
+    }
+
+    /* Each template's latency histogram is ~234 KB per thread, and past
+       MAX_TRACKED_TEMPLATES nothing is reported per template anyway */
+    if (per_tpl_latency && num_templates > MAX_TRACKED_TEMPLATES) {
+        fprintf(stderr, "Error: --per-tpl-latency takes at most %d templates (got %d): "
+                        "each keeps a latency histogram of its own\n",
+                MAX_TRACKED_TEMPLATES, num_templates);
+        return 1;
     }
 
     if (skew_cost && num_templates != 2) {
@@ -1982,6 +2141,8 @@ int main(int argc, char **argv)
         ctxs[i].skew_looks        = skew_on ? SKEW_LOOKS : 0;
         ctxs[i].cost_heavy        = skew_cost ? skew_active : 0;
         ctxs[i].cost_total        = skew_cost ? num_connections : 0;
+        ctxs[i].seed              = seed;
+        ctxs[i].seed_set          = seed_set;
         ctxs[i].conn_target       = ramp.p99_us ? ramp_share(ramp.start, num_threads, i)
                                                 : ctxs[i].ramp_floor;
         active_offset += active;
@@ -2035,7 +2196,7 @@ int main(int argc, char **argv)
                             "nothing to report\n");
             free(total.tpl_latency);
             for (int i = 0; i < num_templates; i++)
-                free(templates[i].pipeline_buf);
+                free_template(&templates[i]);
             free(templates);
             free(ctxs);
             free(threads);
@@ -2085,7 +2246,7 @@ int main(int argc, char **argv)
         }
         free(total.tpl_latency);
         for (int i = 0; i < num_templates; i++)
-            free(templates[i].pipeline_buf);
+            free_template(&templates[i]);
         free(templates);
         free(ctxs);
         free(threads);
@@ -2110,7 +2271,7 @@ int main(int argc, char **argv)
         fprintf(stderr, "Interrupted during warmup; nothing was measured\n");
         free(total.tpl_latency);
         for (int i = 0; i < num_templates; i++)
-            free(templates[i].pipeline_buf);
+            free_template(&templates[i]);
         free(templates);
         free(ctxs);
         free(threads);
@@ -2327,7 +2488,7 @@ report:
     free(history);
     free(prev_runs);
     for (int i = 0; i < num_templates; i++)
-        free(templates[i].pipeline_buf);
+        free_template(&templates[i]);
     free(templates);
     free(ctxs);
     free(threads);
