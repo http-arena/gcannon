@@ -10,6 +10,8 @@ one of them, and it stays there.
                     each by default): the kernel hands connections to the
                     listeners evenly, so a process with 3 takes about 3 times
                     the connections of one with 1
+--log FILE          append "<wall clock, ns> <path>" for every request, from
+                    every process
 --idle-timeout S    close a connection that has had no request for S seconds
 --max-requests K    close a connection once it has been answered K times
 
@@ -50,7 +52,7 @@ def listener(port):
     return s
 
 
-async def serve(socks, idle_timeout, max_requests):
+async def serve(socks, idle_timeout, max_requests, log):
     async def handle(reader, writer):
         answered = 0
         try:
@@ -59,6 +61,8 @@ async def serve(socks, idle_timeout, max_requests):
                     head = await asyncio.wait_for(reader.readuntil(b"\r\n\r\n"), idle_timeout)
                 else:
                     head = await reader.readuntil(b"\r\n\r\n")
+                if log is not None:
+                    log.write(b"%d %s\n" % (time.time_ns(), head.split(b" ", 2)[1]))
                 spin(head)
                 writer.write(OK)
                 answered += 1
@@ -76,7 +80,7 @@ async def serve(socks, idle_timeout, max_requests):
     await asyncio.Event().wait()
 
 
-def child(cpu, port, listeners, idle_timeout, max_requests, ready):
+def child(cpu, port, listeners, idle_timeout, max_requests, log_path, ready):
     os.sched_setaffinity(0, {cpu})
     socks = [listener(port) for _ in range(listeners)]
     for sock in socks:
@@ -84,7 +88,9 @@ def child(cpu, port, listeners, idle_timeout, max_requests, ready):
     os.write(ready, b"1")
     os.close(ready)
     signal.signal(signal.SIGTERM, lambda *_: os._exit(0))
-    asyncio.run(serve(socks, idle_timeout, max_requests))
+    # O_APPEND and one write a line: the processes' lines never interleave
+    log = open(log_path, "ab", buffering=0) if log_path else None
+    asyncio.run(serve(socks, idle_timeout, max_requests, log))
 
 
 def main():
@@ -93,6 +99,7 @@ def main():
     ap.add_argument("--idle-timeout", type=float, default=0.0)
     ap.add_argument("--max-requests", type=int, default=0)
     ap.add_argument("--weights", default="")
+    ap.add_argument("--log", default="")
     args = ap.parse_args()
     weights = [int(w) for w in args.weights.split(",")] if args.weights else []
 
@@ -111,7 +118,7 @@ def main():
         if pid == 0:
             os.close(r)
             child(cpu, port, weights[k] if k < len(weights) else 1,
-                  args.idle_timeout, args.max_requests, w)
+                  args.idle_timeout, args.max_requests, args.log, w)
             os._exit(0)
         kids.append(pid)
     os.close(w)

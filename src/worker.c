@@ -1317,7 +1317,11 @@ static void skew_switch(worker_t *w)
 
 /* --skew-cost: from here on a response sends the next request at once, as
    without --rate, and the connections waiting for their time send now. The
-   paced paths all read interval_ns, so with it 0 none of them runs. */
+   paced paths all read interval_ns, so with it 0 none of them runs. Every
+   connection sends the first request meanwhile: the costly one in a closed
+   loop takes a CPU for each connection that sends it, and a runtime that
+   then answers the others too seldom leaves them unplaced (a reading needs an
+   answer since the last). skew_switch hands the second request out again. */
 static void skew_burst(worker_t *w)
 {
     w->burst_interval_ns = w->interval_ns;
@@ -1325,6 +1329,8 @@ static void skew_burst(worker_t *w)
     for (int i = 0; i < w->num_active; i++) {
         gc_conn_t *c = &w->conns[i];
         c->pace_pending = 0;
+        c->tpl_idx = 0;
+        c->stat_idx = 0;
         if (c->state == CONN_ACTIVE && !c->send_inflight && c->pipeline_inflight == 0)
             fire_requests(w, c, i, w->pipeline_depth);
     }
