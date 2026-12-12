@@ -68,6 +68,7 @@ typedef struct thread_ctx {
     int              cost_total;      /* ...out of these; 0 = off */
     uint64_t         seed;            /* --seed, if seed_set */
     int              seed_set;
+    int              no_catch_up;     /* --no-catch-up */
 } thread_ctx_t;
 
 /* ── URL parser ────────────────────────────────────────────────────── */
@@ -429,7 +430,7 @@ static void *worker_thread(void *arg)
                 ctx->ramp_floor, ctx->ramp_up_ns, ctx->ramp_frac,
                 ctx->slot_ns, ctx->slot_base_ns, ctx->spread_slots,
                 ctx->skew_looks, ctx->cost_heavy, ctx->cost_total,
-                ctx->seed, ctx->seed_set, &g_running);
+                ctx->seed, ctx->seed_set, ctx->no_catch_up, &g_running);
     worker_loop(&ctx->worker);
     worker_close_all(&ctx->worker);
     return NULL;
@@ -1073,6 +1074,17 @@ static int cmp_int(const void *a, const void *b)
     return (x > y) - (x < y);
 }
 
+/* A server CPU and the connections placed on it: most first, then CPU order */
+typedef struct { int cpu, conns; } cpu_conns_t;
+
+static int cmp_conns_desc(const void *a, const void *b)
+{
+    const cpu_conns_t *x = a, *y = b;
+    if (x->conns != y->conns)
+        return x->conns > y->conns ? -1 : 1;
+    return (x->cpu > y->cpu) - (x->cpu < y->cpu);
+}
+
 /* --skew-cost: request t's figures from one window's stats, against what the
    window offered it */
 static void skew_tpl_fill(skew_tpl_t *out, const worker_stats_t *s, const int t,
@@ -1248,22 +1260,37 @@ static int run_skew(thread_ctx_t *ctxs, const int num_threads, const int window_
         return -1;
     }
 
-    /* Those that keep their load: one per core first, in CPU order, then the
-       rest of the cores' siblings if more are needed */
+    /* Those that keep their load: the ones holding the most connections, one
+       per core first, then the rest of the cores' siblings if more are needed.
+       Not the lowest-numbered: where a runtime spreads its work over its
+       threads, the readings place connections unevenly, and those CPUs can
+       hold fewer than --skew-active. */
     if (res->keep > 0)
         res->cpus_quiet = res->cpus > res->keep ? res->cpus - res->keep : 0;
     else
         res->cpus_quiet = (int)(res->cpus * res->share_pct / 100.0);
+    cpu_conns_t *order = malloc((size_t)res->cpus * sizeof(*order));
+    if (!order) {
+        fprintf(stderr, "Error: out of memory\n");
+        exit(1);
+    }
+    int ranked = 0;
+    for (int c = 0; c < SKEW_CPUS; c++)
+        if (server[c])
+            order[ranked++] = (cpu_conns_t){ c, count[c] };
+    qsort(order, ranked, sizeof(*order), cmp_conns_desc);
     int kept = 0, kept_cpu[SKEW_CPUS];
     for (int pass = 0; pass < 2; pass++)
-        for (int c = 0; c < SKEW_CPUS && kept < res->cpus - res->cpus_quiet; c++) {
-            if (!server[c] || keep[c]) continue;
+        for (int k = 0; k < ranked && kept < res->cpus - res->cpus_quiet; k++) {
+            const int c = order[k].cpu;
+            if (keep[c]) continue;
             const int core = core_of(c);
             if (pass == 0 && core_kept[core]) continue;
             core_kept[core] = 1;
             keep[c] = 1;
             kept_cpu[kept++] = c;
         }
+    free(order);
 
     /* --skew-active: each CPU kept takes its even share of the busy ones, as
        far as it holds them, and those with more make up what others lack */
@@ -1414,6 +1441,7 @@ int main(int argc, char **argv)
     const char *raw_dir = NULL;                 /* --raw-dir: every file in it, one template each */
     uint64_t seed = 0;                          /* --seed: the same placeholder values every run */
     int seed_set = 0;
+    int no_catch_up = 0;                        /* --no-catch-up: a late connection skips what it missed */
 
     /* Parse CLI args */
     for (int i = 1; i < argc; i++) {
@@ -1463,6 +1491,8 @@ int main(int argc, char **argv)
             recv_buf_size = atoi(argv[++i]);
         } else if (strcmp(argv[i], "--per-tpl-latency") == 0) {
             per_tpl_latency = 1;
+        } else if (strcmp(argv[i], "--no-catch-up") == 0) {
+            no_catch_up = 1;
         } else if (strcmp(argv[i], "--rate") == 0 && i + 1 < argc) {
             rate = atof(argv[++i]);
             if (rate <= 0) {
@@ -1556,7 +1586,7 @@ int main(int argc, char **argv)
                             "-d <duration> [-p <pipeline>] [-r <req/conn>] "
                             "[-s <status>] [-R|--raw file1,file2,...|--raw-dir <dir>] [--seed <n>] "
                             "[--ws [--ws-msg <message>]] [--tui] [--json] [-b <buckets>] "
-                            "[--recv-buf <bytes>] [--cqe-latency] [--rate <req/s>] "
+                            "[--recv-buf <bytes>] [--cqe-latency] [--rate <req/s> [--no-catch-up]] "
                             "[--addr-span <n>] [--connect-limit <n>] "
                             "[--warmup-max <duration>] [--settle <duration>] "
                             "[--ramp-p99 <latency> [--ramp <conns>] [--ramp-step x2|+<n>] [--ramp-tries <n>]] "
@@ -1620,6 +1650,17 @@ int main(int argc, char **argv)
     }
     if (rate > 0 && requests_per_conn > 0) {
         fprintf(stderr, "Error: --rate cannot be combined with -r\n");
+        return 1;
+    }
+    /* --no-catch-up changes how a connection's own schedule goes on after a late
+       answer; with --ramp-up a thread's requests go to whichever connection is
+       free, and none has a schedule of its own */
+    if (no_catch_up && rate <= 0) {
+        fprintf(stderr, "Error: --no-catch-up needs --rate\n");
+        return 1;
+    }
+    if (no_catch_up && ramp_up_set) {
+        fprintf(stderr, "Error: --no-catch-up cannot be combined with --ramp-up\n");
         return 1;
     }
     if (addr_span < 1 || addr_span > 65536) {
@@ -2063,8 +2104,9 @@ int main(int argc, char **argv)
             printf("  Rate:      %.0f req/s, over whichever active connections are open\n",
                    rate);
         else if (rate > 0)
-            printf("  Rate:      %.0f req/s, one request per connection every %.3fs\n",
-                   rate, interval_ns / 1e9);
+            printf("  Rate:      %.0f req/s, one request per connection every %.3fs%s\n",
+                   rate, interval_ns / 1e9,
+                   no_catch_up ? ", missed ones skipped" : "");
         if (timeline_on)
             timeline_print_plan(&tl);
         if (ramp.p99_us)
@@ -2143,6 +2185,7 @@ int main(int argc, char **argv)
         ctxs[i].cost_total        = skew_cost ? num_connections : 0;
         ctxs[i].seed              = seed;
         ctxs[i].seed_set          = seed_set;
+        ctxs[i].no_catch_up       = no_catch_up;
         ctxs[i].conn_target       = ramp.p99_us ? ramp_share(ramp.start, num_threads, i)
                                                 : ctxs[i].ramp_floor;
         active_offset += active;
@@ -2449,7 +2492,7 @@ report:
             snprintf(target, sizeof(target), "%s:%d%s", host, port, path);
         stats_print_json(&total, elapsed, num_templates, ws_mode,
                          target, report_conns, num_threads,
-                         pipeline_depth, duration_sec, report_rate,
+                         pipeline_depth, duration_sec, report_rate, no_catch_up,
                          ramp.p99_us ? &ramp_res : NULL,
                          timeline_on ? &tl : NULL,
                          skew_on ? &skew : NULL);
@@ -2457,11 +2500,11 @@ report:
         tui_print_results(&total, elapsed, num_templates, expected_status,
                           hist_buckets, prev_runs, num_prev, &current_record,
                           ws_mode);
-        if (rate > 0) stats_print_rate(&total, elapsed, rate, num_connections);
+        if (rate > 0) stats_print_rate(&total, elapsed, rate, num_connections, no_catch_up);
     } else {
         stats_print(&total, elapsed, num_templates, ws_mode);
         if (rate > 0) stats_print_rate(&total, elapsed, report_rate,
-                                       ramp.p99_us ? report_conns : num_active);
+                                       ramp.p99_us ? report_conns : num_active, no_catch_up);
         if (ramp.p99_us) ramp_print_result(&ramp_res);
         if (timeline_on) timeline_print_result(&tl);
         if (skew_on) skew_print_result(&skew);

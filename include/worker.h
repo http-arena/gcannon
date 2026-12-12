@@ -259,6 +259,12 @@ typedef struct worker {
        same placeholder values; seed_set 0 keeps the clock in the mix */
     uint64_t                  seed;
     int                       seed_set;
+
+    /* --no-catch-up: a connection whose next slot has passed by more than an
+       interval sends for its latest slot only, the ones before it skipped
+       (stats.paced_skipped), instead of sending every one it owes back to
+       back. 0 keeps the catch-up. */
+    int                       no_catch_up;
 } worker_t;
 
 /* Initialize worker (must be called from worker thread for SINGLE_ISSUER) */
@@ -278,7 +284,8 @@ void worker_init(worker_t *w, int id,
                  int ramp_floor, uint64_t ramp_up_ns, double ramp_frac,
                  uint64_t slot_ns, uint64_t slot_base_ns, int spread_slots,
                  int skew_looks, int cost_heavy, int cost_total,
-                 uint64_t seed, int seed_set, volatile int *running);
+                 uint64_t seed, int seed_set, int no_catch_up,
+                 volatile int *running);
 
 /* Main event loop — blocks until *running == 0 */
 void worker_loop(worker_t *w);
