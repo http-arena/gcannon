@@ -268,6 +268,20 @@ static void pace_fire(worker_t *w, gc_conn_t *c, const int conn_idx)
     if (lag_us > w->stats.paced_lag_max_us) w->stats.paced_lag_max_us = lag_us;
 }
 
+/* --no-catch-up: a connection more than an interval behind sends for its
+ * latest slot that has come, timed from it as any paced request is, and skips
+ * the ones before it rather than sending them back to back. Only on a late
+ * response, so an answer that comes in time costs nothing more. */
+static void pace_skip_missed(worker_t *w, gc_conn_t *c)
+{
+    const uint64_t now = now_ns();
+    if (c->due_ns + w->interval_ns > now)
+        return;
+    const uint64_t missed = (now - c->due_ns) / w->interval_ns;
+    c->due_ns += missed * w->interval_ns;
+    w->stats.paced_skipped += missed;
+}
+
 /* The connection is free for its next request: send it now if it is due
  * (or overdue), otherwise queue it for its time. */
 static void pace_schedule(worker_t *w, gc_conn_t *c, const int conn_idx)
@@ -911,6 +925,7 @@ void worker_init(worker_t *w,
                  const int cost_total,
                  const uint64_t seed,
                  const int seed_set,
+                 const int no_catch_up,
                  volatile int *running)
 {
     memset(w, 0, sizeof(*w));
@@ -943,6 +958,7 @@ void worker_init(worker_t *w,
     w->cost_total        = cost_total;
     w->seed              = seed;         /* before the first connect, too */
     w->seed_set          = seed_set;
+    w->no_catch_up       = no_catch_up;
     w->conn_target       = conn_target > 0 && conn_target < num_active
                          ? conn_target : num_active;
     w->ramp_p99_us       = ramp_p99_us;
@@ -1829,6 +1845,8 @@ void worker_loop(worker_t *w)
                                 /* --rate: the next request is due one interval
                                    after the last one was, however late it ran */
                                 c->due_ns += w->interval_ns;
+                                if (w->no_catch_up)
+                                    pace_skip_missed(w, c);
                                 pace_schedule(w, c, conn_idx);
                             }
                         } else {

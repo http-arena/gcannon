@@ -16,6 +16,9 @@
 #   keep           --skew-keep 2: two of the server's four CPUs keep their load
 #   active         --skew-active 20: exactly 20 connections stay busy, all on
 #                  the CPUs kept; more than those CPUs hold fails the run
+#   keep busiest   the CPU kept is the one holding the most connections, not
+#                  the lowest-numbered: one process with twice the listeners
+#                  of the other holds the 70 that stay busy
 #   one loop       a server on one CPU has nothing to skew: none goes quiet
 #   server CPUs    --skew-cpus names the server's CPUs: readings that name
 #                  others are left out, so naming the wrong ones places nothing
@@ -144,6 +147,15 @@ else
     else
         fail "report" "$(grep -E 'Skew|even' <<<"$out" | tr '\n' ' ')"
     fi
+    stop_server
+
+    # ── keep busiest: the CPU kept holds the most connections ──
+    # The second CPU's process has two listeners to the first's one, so it
+    # takes about 93 of the 140 connections and the first about 47: only it
+    # holds the 70 that stay busy.
+    start_server busiest --procs 2 --weights 1,2
+    run_json "http://127.0.0.1:$PORT/" -c 140 -t 2 -d 1s --skew-keep 1 --skew-active 70 --skew-settle 0
+    check "keep busiest" 's["cpus"]==2 and s["cpus_quiet"]==1 and s["connections"]-s["connections_quiet"]==70'
     stop_server
 
     # ── kept closed: the server closes the quiet ones, and they stay closed ──

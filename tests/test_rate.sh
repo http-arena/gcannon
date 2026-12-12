@@ -12,11 +12,14 @@
 #   stall              a 400 ms server stall lands in the latency of every
 #                      request scheduled inside it, not only the ones already
 #                      on the wire (coordinated omission)
+#   no catch-up        with --no-catch-up the same stall's slots are skipped,
+#                      not sent back to back once it ends, and counted
 #   settle             --settle keeps the load running before the window
 #                      opens: says so on stderr, the run takes the settle on
 #                      top of the duration, and the window still holds the rate
 #   arg errors         --rate refuses -p > 1, -r, a non-positive rate, and
-#                      --addr-span/--connect-limit/--settle refuse nonsense
+#                      --addr-span/--connect-limit/--settle refuse nonsense;
+#                      --no-catch-up needs --rate and refuses --ramp-up
 #   closed loop        without --rate the output carries no rate lines
 #
 # Run: make test-integration (or run this script directly)
@@ -172,15 +175,33 @@ fi
 # the tens of milliseconds at least. Timed from the actual send instead, only
 # the ~100 already on the wire would wait and p90 would stay sub-millisecond.
 if start_server stall --host 0.0.0.0 --stall-after 1.6 --stall-ms 400; then
-    IFS=$'\t' read -r p90 p99 ratio <<<"$(run_json latency_us.p90,latency_us.p99,rate.ratio \
+    IFS=$'\t' read -r p90 p99 ratio skipped <<<"$(run_json latency_us.p90,latency_us.p99,rate.ratio,rate.skipped \
         "http://127.0.0.1:$PORT/" -c 100 -t 2 -d 3s --rate 2000)"
-    if [[ "$p90" != "-" && "$p90" -ge 20000 && "$p99" -ge 200000 ]]; then
+    if [[ "$p90" != "-" && "$p90" -ge 20000 && "$p99" -ge 200000 && "$skipped" == "-" ]] &&
+       awk -v r="$ratio" 'BEGIN { exit !(r >= 0.95) }'; then
         pass "stall" "p90=${p90}us p99=${p99}us ratio=$ratio"
     else
-        fail "stall" "p90=${p90}us p99=${p99}us - the stall did not reach the scheduled requests"
+        fail "stall" "p90=${p90}us p99=${p99}us ratio=$ratio skipped=$skipped - the stall did not reach the scheduled requests, or what it held back was not caught up"
     fi
 else
     fail "stall" "server never started"
+fi
+
+# ── no catch-up: the same stall, and what it held back is skipped ──
+# Each connection sends every 50 ms, so the stall holds back about 7 slots of
+# each of the 100: about 700 of the run's 6,000 are skipped, not sent back to
+# back once it ends. The requests that were waiting in it still carry it.
+if start_server stall-skip --host 0.0.0.0 --stall-after 1.6 --stall-ms 400; then
+    IFS=$'\t' read -r p99 ratio skipped <<<"$(run_json latency_us.p99,rate.ratio,rate.skipped \
+        "http://127.0.0.1:$PORT/" -c 100 -t 2 -d 3s --rate 2000 --no-catch-up)"
+    if [[ "$skipped" != "-" && "$skipped" -ge 300 && "$skipped" -le 1000 && "$p99" -ge 200000 ]] &&
+       awk -v r="$ratio" 'BEGIN { exit !(r >= 0.75 && r <= 0.95) }'; then
+        pass "no catch-up" "skipped=$skipped ratio=$ratio p99=${p99}us"
+    else
+        fail "no catch-up" "skipped=$skipped ratio=$ratio p99=${p99}us, want ~700 skipped and ~0.88"
+    fi
+else
+    fail "no catch-up" "server never started"
 fi
 
 # ── arg errors ──
@@ -200,6 +221,9 @@ check_err "rate 0"              "positive"          "http://127.0.0.1:1/" -c 4 -
 check_err "addr-span 0"         "addr-span"         "http://127.0.0.1:1/" -c 4 -t 1 -d 1s --addr-span 0
 check_err "connect-limit -1"    "connect-limit"     "http://127.0.0.1:1/" -c 4 -t 1 -d 1s --connect-limit -1
 check_err "settle -1"           "settle"            "http://127.0.0.1:1/" -c 4 -t 1 -d 1s --settle -1
+check_err "no catch-up alone"   "--no-catch-up needs --rate" "http://127.0.0.1:1/" -c 4 -t 1 -d 1s --no-catch-up
+check_err "no catch-up ramp-up" "--no-catch-up cannot be combined with --ramp-up" \
+    "http://127.0.0.1:1/" -c 8 -t 2 -d 2s --rate 100 --no-catch-up --ramp 4 --ramp-up 1s
 
 # ── closed loop: no rate lines unless --rate ──
 out="$(HOME="$TMP" "$GCANNON" "http://127.0.0.1:$ANY_PORT/" -c 8 -t 1 -d 1s 2>&1)"

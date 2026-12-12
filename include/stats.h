@@ -60,6 +60,8 @@ typedef struct worker_stats {
     uint64_t paced_sends;          /* requests sent on a schedule */
     uint64_t paced_late;           /* ...more than 1 ms after it */
     uint64_t paced_lag_max_us;     /* the largest schedule-to-send gap */
+    uint64_t paced_skipped;        /* --no-catch-up: slots a connection that fell
+                                      behind skipped instead of sending */
     uint64_t conns_active;         /* connections open when the worker stopped
                                       (--ramp-p99: when the step's window closed) */
     /* --ramp-p99 only, counted as a step's window closes */
@@ -226,11 +228,13 @@ void stats_print_json(const worker_stats_t *s, double elapsed_sec,
                       int num_templates, int ws_mode,
                       const char *target, int num_connections, int num_threads,
                       int pipeline_depth, int duration_sec, double target_rate,
+                      int no_catch_up,
                       const ramp_result_t *ramp, const timeline_t *timeline,
                       const skew_result_t *skew);
-/* --rate only: target vs achieved rate, schedule lag, connections still open */
+/* --rate only: target vs achieved rate, schedule lag (and with --no-catch-up the
+   slots skipped), connections still open */
 void stats_print_rate(const worker_stats_t *s, double elapsed_sec,
-                      double target_rate, int num_connections);
+                      double target_rate, int num_connections, int no_catch_up);
 
 /* --ramp-p99: the plan for the banner, the step table (a header, then one
    line per window as it is measured) and the outcome after the results */

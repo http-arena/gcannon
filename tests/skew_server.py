@@ -6,6 +6,10 @@ one of them, and it stays there.
 
 --procs N           processes, pinned to the first N CPUs this one may use
                     (fewer if it may use fewer)
+--weights a,b,...   listeners each process opens on the port, in CPU order (1
+                    each by default): the kernel hands connections to the
+                    listeners evenly, so a process with 3 takes about 3 times
+                    the connections of one with 1
 --idle-timeout S    close a connection that has had no request for S seconds
 --max-requests K    close a connection once it has been answered K times
 
@@ -46,7 +50,7 @@ def listener(port):
     return s
 
 
-async def serve(sock, idle_timeout, max_requests):
+async def serve(socks, idle_timeout, max_requests):
     async def handle(reader, writer):
         answered = 0
         try:
@@ -67,19 +71,20 @@ async def serve(sock, idle_timeout, max_requests):
         finally:
             writer.close()
 
-    srv = await asyncio.start_server(handle, sock=sock, backlog=65535)
-    async with srv:
-        await asyncio.Event().wait()
+    for sock in socks:
+        await asyncio.start_server(handle, sock=sock, backlog=65535)
+    await asyncio.Event().wait()
 
 
-def child(cpu, port, idle_timeout, max_requests, ready):
+def child(cpu, port, listeners, idle_timeout, max_requests, ready):
     os.sched_setaffinity(0, {cpu})
-    sock = listener(port)
-    sock.listen(65535)
+    socks = [listener(port) for _ in range(listeners)]
+    for sock in socks:
+        sock.listen(65535)
     os.write(ready, b"1")
     os.close(ready)
     signal.signal(signal.SIGTERM, lambda *_: os._exit(0))
-    asyncio.run(serve(sock, idle_timeout, max_requests))
+    asyncio.run(serve(socks, idle_timeout, max_requests))
 
 
 def main():
@@ -87,7 +92,9 @@ def main():
     ap.add_argument("--procs", type=int, default=4)
     ap.add_argument("--idle-timeout", type=float, default=0.0)
     ap.add_argument("--max-requests", type=int, default=0)
+    ap.add_argument("--weights", default="")
     args = ap.parse_args()
+    weights = [int(w) for w in args.weights.split(",")] if args.weights else []
 
     soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
     resource.setrlimit(resource.RLIMIT_NOFILE, (hard, hard))
@@ -99,11 +106,12 @@ def main():
 
     r, w = os.pipe()
     kids = []
-    for cpu in cpus:
+    for k, cpu in enumerate(cpus):
         pid = os.fork()
         if pid == 0:
             os.close(r)
-            child(cpu, port, args.idle_timeout, args.max_requests, w)
+            child(cpu, port, weights[k] if k < len(weights) else 1,
+                  args.idle_timeout, args.max_requests, w)
             os._exit(0)
         kids.append(pid)
     os.close(w)
