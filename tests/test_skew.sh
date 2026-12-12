@@ -31,6 +31,8 @@
 #                  rate in both windows, and the pace is back after the
 #                  readings' closed loop
 #   cost report    its plan, Skew lines and stderr marks
+#   cost readings  the readings' closed loop sends the first request only: the
+#                  server gets no more of the second than were on their way
 #   arg errors     a bad --skew or --skew-settle, and the options --skew refuses
 #   no flags       without it, no skew lines or keys appear
 #
@@ -189,6 +191,41 @@ else
         fail "cost report" "$(grep -E 'Skew|request|closed loop' <<<"$out" | tr '\n' ' ')"
     fi
     stop_server
+
+    # ── cost readings: every connection sends the first request meanwhile ──
+    # The second in a closed loop takes a CPU for each connection that sends
+    # it, and a runtime that then answers the rest too seldom leaves them
+    # unplaced. Between gcannon's mark for the readings and its skew line the
+    # server should get no more /spin than the 16 that may be on their way
+    # (a few more on a slow box, from just after the switch); before 0.16.1
+    # the 16 sent them back to back, thousands of them.
+    start_server costlog --procs 4 --log "$TMP/requests.log"
+    { HOME="$TMP" "$GCANNON" "http://127.0.0.1:$PORT/" "${COST[@]}" 2>&1 >/dev/null; } |
+        while IFS= read -r line; do printf '%s %s\n' "$(date +%s%N)" "$line"; done >"$TMP/costlog.err"
+    stop_server
+    if shown="$(python3 -I -c '
+import sys
+marks = {}
+for line in open(sys.argv[1]):
+    ts, _, text = line.rstrip("\n").partition(" ")
+    if text == "gcannon: closed loop for the readings":
+        marks["from"] = int(ts)
+    elif text.startswith("gcannon: skew: "):
+        marks["to"] = int(ts)
+if len(marks) < 2:
+    sys.exit("no marks")
+spin = total = 0
+for line in open(sys.argv[2]):
+    ts, path = line.split()
+    if marks["from"] <= int(ts) < marks["to"]:
+        total += 1
+        spin += path.startswith("/spin")
+print("%d of %d requests in the readings were /spin" % (spin, total))
+sys.exit(0 if total > 1000 and spin <= 32 else 1)' "$TMP/costlog.err" "$TMP/requests.log")"; then
+        pass "cost readings" "$shown"
+    else
+        fail "cost readings" "$shown"
+    fi
 fi
 
 # ── server CPUs: with --skew-cpus, readings that name other CPUs are left out ──
