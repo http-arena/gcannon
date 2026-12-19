@@ -5,7 +5,7 @@ LDFLAGS = -luring -lpthread -lssl -lcrypto -lm
 BUILDDIR = build
 
 SRC      = src/main.c src/worker.c src/http.c src/ws.c src/stats.c src/tui.c src/history.c \
-           src/ktls.c src/worker_session.c
+           src/ktls.c src/worker_session.c src/worker_skew.c
 OBJ      = $(patsubst src/%.c,$(BUILDDIR)/%.o,$(SRC))
 DEP      = $(OBJ:.o=.d)
 PICO_OBJ = $(BUILDDIR)/picohttpparser.o

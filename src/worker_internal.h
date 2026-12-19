@@ -1,9 +1,10 @@
 #pragma once
 
-/* What the worker's files share: worker.c, the engine and worker_loop, and
-   worker_session.c, --session-rate's side. The helpers the event loops call
-   are static inline, so each file inlines its own copy: a call into another
-   file would cost a loop what the compiler does with them in place. */
+/* What the worker's files share: worker.c, the engine and worker_loop;
+   worker_session.c, --session-rate's side; worker_skew.c, --skew's. The
+   helpers the event loops call are static inline, so each file inlines its own
+   copy: a call into another file would cost a loop what the compiler does
+   with them in place. */
 
 #include "worker.h"
 
@@ -312,3 +313,11 @@ __attribute__((cold)) void sess_lost(worker_t *w, int idx, int read_error);
 void sess_snapshot(worker_t *w);
 void sess_reset(worker_t *w);
 void sess_step(worker_t *w);
+
+/* worker_skew.c */
+__attribute__((cold)) void skew_lost(worker_t *w, int conn_idx);
+void skew_look(worker_t *w);
+void skew_quiet(worker_t *w);
+void skew_switch(worker_t *w);
+void skew_burst(worker_t *w);
+void skew_pace(worker_t *w);
