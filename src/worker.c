@@ -1,22 +1,14 @@
+/* io_uring implementation inspired by zerg - https://github.com/MDA2AV/zerg */
+
 #include "worker_internal.h"
 
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
-#include <unistd.h>
-#include <errno.h>
 #include <limits.h>
-#include <sys/socket.h>
-#include <netinet/tcp.h>
-#include <fcntl.h>
-#include <math.h>
 #include <poll.h>
+#include <stdio.h>
 #include <sys/prctl.h>
 
 #include <openssl/crypto.h>
 #include <openssl/err.h>
-#include <openssl/ssl.h>
-/* io_uring implementation inspired by zerg - https://github.com/MDA2AV/zerg */
 
 static inline void fire_ws_upgrade(worker_t *w, gc_conn_t *c, const int conn_idx)
 {
@@ -30,12 +22,9 @@ static inline void fire_ws_upgrade(worker_t *w, gc_conn_t *c, const int conn_idx
     c->send_buf   = w->ws_upgrade_buf;
 }
 
-/* ── --rate pacing ─────────────────────────────────────────────────── */
-
-/* A connection's next send waits in a per-worker min-heap until it is due.
- * Each connection has at most one live entry; entries left behind by a close
- * or a reschedule are detected when they reach the top and skipped. */
-
+/* --rate: a connection's next send waits in a per-worker min-heap until it is
+ * due. Each connection has at most one live entry; entries left behind by a
+ * close or a reschedule are detected when they reach the top and skipped. */
 void pace_push(worker_t *w, const uint64_t due_ns, const int conn_idx, const uint16_t gen)
 {
     if (w->pace_len == w->pace_cap) {
@@ -123,10 +112,9 @@ static long pace_wait_ns(const worker_t *w)
     return due - now < 1000000ULL ? (long)(due - now) : 1000000L;
 }
 
-/* ── --ramp-up with --rate: the thread's schedule ──────────────────── */
-
-/* The schedule starts at the next slot from now. What went by before was
-   setup, not owed. */
+/* --ramp-up with --rate paces the thread, not each connection (slot_ns). Its
+   schedule starts at the next slot from now: what went by before was setup,
+   not owed. */
 static void slot_rebase(worker_t *w)
 {
     const uint64_t now = now_ns();
@@ -216,28 +204,6 @@ static long slot_wait_ns(const worker_t *w)
     return due - now < 1000000ULL ? (long)(due - now) : 1000000L;
 }
 
-/* A connection is ready for requests (first time, or again after a
- * reconnect): closed loop fills its pipeline, --rate starts or resumes its
- * schedule.
- *
- * Every connection sends on one shared grid anchored at epoch: worker w's
- * connection i at epoch + ((i + off/N) / n)*interval + k*interval, where n
- * is the worker's connection count and off its first global index. Each
- * worker spreads its own connections over the whole interval and the
- * workers' slots interleave (off/N is w/T for an even split), so the fleet
- * fills the same evenly spaced N-slot grid as g/N would, while every thread
- * sends only its 1/T share of the rate at any moment. Numbering the slots
- * g/N in global order gave each worker one contiguous 1/T slice instead:
- * one thread at a time carried the whole fleet's rate, and at 1M
- * connections, 64 threads and 250K req/s nearly every send went out
- * 100-165 ms late, with the responses waiting behind them.
- *
- * Anchoring each schedule at the moment its connection came up instead would
- * bunch the offsets of a fleet that opens over a ramp (in index order, as
- * --connect-limit does), and the offered rate would pulse at the interval's
- * period by about ramp/interval. A connection starts at its first slot after
- * it is up: slots that passed while it was still connecting were setup, not
- * owed. A reconnect keeps its schedule and catches up on what it missed. */
 /* i with its 32 bits mirrored behind the binary point: 0, 1/2, 1/4, 3/4, 1/8 ...
    (the van der Corput sequence). The first k of it, for any k, lie evenly over
    [0, 1), no gap wider than 2/k. */
@@ -251,6 +217,27 @@ static inline double mirrored(uint32_t i)
     return (double)i / 4294967296.0;
 }
 
+/* A connection is ready for requests (first time, or again after a
+ * reconnect): closed loop fills its pipeline, --rate starts or resumes its
+ * schedule.
+ *
+ * Every connection sends on one shared grid anchored at epoch: worker w's
+ * connection i at epoch + ((i + off/N) / n)*interval + k*interval, where n
+ * is the worker's connection count and off its first global index. Each
+ * worker spreads its own connections over the whole interval and the
+ * workers' slots interleave (off/N is w/T for an even split), so the fleet
+ * fills the same evenly spaced N-slot grid as g/N would, while every thread
+ * sends only its 1/T share of the rate at any moment. Numbered g/N in global
+ * order, each worker would hold one contiguous 1/T slice, and one thread at a
+ * time would carry the whole fleet's rate: at 1M connections, 64 threads and
+ * 250K req/s nearly every send went out 100-165 ms late that way.
+ *
+ * Anchoring each schedule at the moment its connection came up instead would
+ * bunch the offsets of a fleet that opens over a ramp (in index order, as
+ * --connect-limit does), and the offered rate would pulse at the interval's
+ * period by about ramp/interval. A connection starts at its first slot after
+ * it is up: slots that passed while it was still connecting were setup, not
+ * owed. A reconnect keeps its schedule and catches up on what it missed. */
 static void conn_start_requests(worker_t *w, gc_conn_t *c, const int conn_idx)
 {
     if (w->slot_ns) {
@@ -507,14 +494,13 @@ static void conn_ready(worker_t *w, gc_conn_t *c, const int conn_idx)
     }
 }
 
-/* ── TLS handshake ─────────────────────────────────────────────────── */
-
-/* OpenSSL runs the handshake directly on the socket, and all that comes out of
- * it are the TLS 1.3 traffic secrets. Those become kernel TLS keys and the SSL
- * object is freed, so from then on the connection is the same plain fd as for
- * http:// — the kernel just encrypts what goes through it. */
-
-/* Key log callback: the only public way OpenSSL 3.0 hands out the secrets */
+/* The TLS handshake: OpenSSL runs it directly on the socket, and all that
+ * comes out of it are the TLS 1.3 traffic secrets. Those become kernel TLS
+ * keys and the SSL object is freed, so from then on the connection is the same
+ * plain fd as for http:// — the kernel just encrypts what goes through it.
+ *
+ * The key log callback is the only public way OpenSSL 3.0 hands out the
+ * secrets. */
 static void tls_keylog(const SSL *ssl, const char *line)
 {
     gc_conn_t *c = SSL_get_app_data(ssl);
@@ -816,15 +802,13 @@ void worker_init(worker_t *w, const int id,
     }
 }
 
-/* ── event loop ────────────────────────────────────────────────────── */
-
 /* kTLS, for idle_recv and sess_recv (worker_loop has its own): the record a
    receive brought. 1: application data, at *buf and *len. 0: a session
    ticket, dropped (the buffer is back, the recv armed again). The connection
    is over, the buffer back: -1 at the end of the stream or a close_notify,
    -2 on any other alert or a malformed completion, a read error, counted. */
 int ktls_data(worker_t *w, const int conn_idx, const struct io_uring_cqe *cqe,
-                     const uint8_t **buf, int *len)
+              const uint8_t **buf, int *len)
 {
     const uint16_t bid = (uint16_t)(cqe->flags >> IORING_CQE_BUFFER_SHIFT);
     uint32_t plen = 0;
@@ -1079,13 +1063,9 @@ void worker_loop(worker_t *w)
             break;
         }
 
-        /* Main's requests: zero our own stats as the window opens, and for
-         * --ramp-p99 copy them out as a step's window closes, or open the next
-         * step's connections. Done here, on this thread: zeroing them from the
-         * main thread (as before) raced with these same counters being
-         * incremented here — a concurrent memset vs ++ is undefined behavior.
-         * One load per loop iteration, not per request; p99 itself is worked
-         * out by main from the copy, once per step. */
+        /* Main's requests (worker_ctl), done here on this thread so that
+         * nothing is zeroed or copied while it is being counted. One load per
+         * loop iteration, not per request. */
         const int ctl = atomic_load_explicit(&w->ctl, memory_order_acquire);
         if (__builtin_expect(ctl != 0, 0))
             worker_ctl(w, ctl);
@@ -1325,9 +1305,9 @@ void worker_loop(worker_t *w)
                            response to a benchmark request, so it must not land
                            in status_*: in WebSocket mode those counters ARE the
                            frame tally (stats_print reports status_2xx as "WS
-                           frames"), and a refusal carrying a 2xx also pushed
-                           status_2xx above `responses`, underflowing the
-                           unsigned subtraction in main's expected-status check. */
+                           frames"), and a refusal carrying a 2xx would push
+                           status_2xx above `responses`, which main's
+                           expected-status check subtracts it from, unsigned. */
                         w->stats.ws_upgrade_failures++;
                         return_buffer(w, bid);
                         reconnect(w, conn_idx);
@@ -1402,7 +1382,6 @@ void worker_loop(worker_t *w)
 
                 return_buffer(w, bid);
 
-                /* Check if this connection's quota is fully drained */
                 const int quota_sent = w->requests_per_conn > 0 &&
                     c->requests_sent >= w->requests_per_conn;
                 const int quota_done = quota_sent &&
@@ -1447,8 +1426,6 @@ void worker_loop(worker_t *w)
         io_uring_submit(&w->ring);
     }
 }
-
-/* ── teardown ──────────────────────────────────────────────────────── */
 
 /* Reap completions until none arrives for 10 ms, or the deadline passes. The
    requests complete as task work this thread runs while it waits
@@ -1510,8 +1487,6 @@ void worker_close_all(worker_t *w)
         }
     }
 }
-
-/* ── cleanup ───────────────────────────────────────────────────────── */
 
 void worker_destroy(worker_t *w)
 {

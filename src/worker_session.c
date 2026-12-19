@@ -10,9 +10,7 @@
  * response it closes the connection (a FIN) and is gone, while others keep
  * arriving on their own. A server that closes the connection first, on a
  * keep-alive limit or an idle timeout, costs it a new connection made when its
- * next request is due, as a browser would make it.
- *
- * Sessions run in session_loop, not worker_loop, which stays as it was. */
+ * next request is due, as a browser would make it. */
 
 /* A uniform draw from [0, 1) */
 static inline double draw_unit(uint64_t *s)
@@ -425,8 +423,8 @@ static long sess_wait_ns(const worker_t *w)
 }
 
 /* --session-rate's event loop: worker_loop's, with the session's own answers
-   to what completes. Kept apart so that the closed loop's machine code stays
-   what it was. */
+   to what completes. Apart, so that worker_loop's machine code carries none
+   of the sessions' branches. */
 void session_loop(worker_t *w)
 {
     struct io_uring_cqe *cqes[BATCH_CQES];
