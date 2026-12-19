@@ -17,12 +17,10 @@ typedef struct skew_tpl {
 /* --skew: the even window, how the connections were grouped by the server CPU
    that answers them, and what went quiet. The results are the skewed window's. */
 typedef struct skew_result {
-    int      looks;            /* readings of the CPU that answers each connection */
     double   agreement;        /* readings naming a connection's usual CPU, of all */
     int      cpus;             /* server CPUs that answer connections */
     int      cpus_quiet;       /* ...whose connections went quiet */
-    int      conns;            /* connections */
-    int      conns_quiet;      /* ...that went quiet */
+    int      conns_quiet;      /* connections that went quiet */
     int      conns_unplaced;   /* ...with no reading, a stray one, or reopened: quiet too */
     uint64_t quiet_closed;     /* quiet ones the server closed */
     uint64_t busy_closed;      /* busy ones the server closed, not reopened either */

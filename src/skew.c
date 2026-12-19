@@ -55,7 +55,7 @@ void skew_print_result(const run_t *run)
     format_latency(p99, sizeof(p99), r->even_p99_us);
     if (run->o->skew_cost) {
         printf("  Skew:       %d of %d connections, on %d of %d server CPUs, took the second "
-               "request", r->conns_switched, r->conns, r->cpus_switched, r->cpus);
+               "request", r->conns_switched, run->conns, r->cpus_switched, r->cpus);
         if (r->conns_unplaced)
             printf(" (%d not placed, kept on the first)", r->conns_unplaced);
         printf("\n              CPU readings agree %.0f%%; %lu connection%s closed by the server\n",
@@ -66,7 +66,7 @@ void skew_print_result(const run_t *run)
         return;
     }
     printf("  Skew:       %d of %d server CPUs quiet: %d of %d connections",
-           r->cpus_quiet, r->cpus, r->conns_quiet, r->conns);
+           r->cpus_quiet, r->cpus, r->conns_quiet, run->conns);
     if (r->conns_unplaced)
         printf(" (%d of them not placed)", r->conns_unplaced);
     printf("\n              CPU readings agree %.0f%%; %lu quiet connection%s closed by "
@@ -88,7 +88,7 @@ void skew_print_json(const run_t *run)
         printf("\"share_pct\": %g, ", o->skew_pct);
     if (o->skew_active > 0)
         printf("\"active\": %d, ", o->skew_active);
-    printf("\"settle_sec\": %d, \"looks\": %d, ", o->skew_settle_sec, r->looks);
+    printf("\"settle_sec\": %d, \"looks\": %d, ", o->skew_settle_sec, SKEW_LOOKS);
     if (o->skew_cpus)
         printf("\"server_cpus\": \"%s\", ", o->skew_cpus);
     printf("\"agreement\": %.4f, \"cpus\": %d, \"cpus_quiet\": %d, \"connections\": %d, "
@@ -97,7 +97,7 @@ void skew_print_json(const run_t *run)
            "    \"even\": {\"sec\": %.3f, \"rps\": %.2f, \"p50_us\": %lu, \"p99_us\": %lu}, "
            "\"ratio\": %.4f",
            r->agreement, r->cpus, r->cpus_quiet,
-           r->conns, r->conns_quiet, r->conns_unplaced, r->quiet_closed, r->busy_closed,
+           run->conns, r->conns_quiet, r->conns_unplaced, r->quiet_closed, r->busy_closed,
            r->even_sec, r->even_rps, r->even_p50_us, r->even_p99_us, r->ratio);
     if (o->skew_cost) {
         /* --skew-cost: what took the second request, and each request in
@@ -286,8 +286,6 @@ int skew_run(run_t *r)
         ctl_all(ctxs, num_threads, CTL_LOOK);
     }
     if (!g_running) return -1;
-    res->looks = SKEW_LOOKS;
-    res->conns = conns;
 
     /* Each connection's CPU, and each CPU's connections */
     int *count = xcalloc(SKEW_CPUS, sizeof(int));
@@ -469,7 +467,7 @@ void skew_end(run_t *r)
         skew->quiet_closed = 0;
         const double each = r->elapsed * 1e9 / (double)r->o->interval_ns;
         skew_tpl_fill(&skew->skewed_tpl[0], &r->total, 0,
-                      (skew->conns - skew->conns_switched) * each);
+                      (r->conns - skew->conns_switched) * each);
         skew_tpl_fill(&skew->skewed_tpl[1], &r->total, 1, skew->conns_switched * each);
     }
 }
