@@ -182,10 +182,8 @@ static int split_weight(char *item, double *w)
    how many there are, or -1 if one doesn't parse */
 static int parse_list(const char *s, int (*item)(void *out, int k, char *text), void *out)
 {
-    char *dup = strdup(s), *p = dup, *text;
+    char *dup = xstrdup(s), *p = dup, *text;
     int n = 0;
-    if (!dup)
-        return -1;
     while (n >= 0 && (text = strsep(&p, ",")))
         n = item(out, n, text) < 0 ? -1 : n + 1;
     free(dup);
