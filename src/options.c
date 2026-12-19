@@ -727,16 +727,10 @@ static int check_skew(options_t *o)
     }
     o->skew_on = o->skew_pct > 0 || o->skew_keep > 0;
     o->skew_flag = o->skew_keep > 0 ? "--skew-keep" : "--skew";
-    if (o->skew_settle_set && !o->skew_on) {
-        fprintf(stderr, "Error: --skew-settle needs --skew or --skew-keep\n");
-        return -1;
-    }
-    if (o->skew_cpus && !o->skew_on) {
-        fprintf(stderr, "Error: --skew-cpus needs --skew or --skew-keep\n");
-        return -1;
-    }
-    if (o->skew_active && !o->skew_on) {
-        fprintf(stderr, "Error: --skew-active needs --skew or --skew-keep\n");
+    const char *needs = o->skew_settle_set ? "--skew-settle" : o->skew_cpus ? "--skew-cpus"
+                      : o->skew_active ? "--skew-active" : NULL;
+    if (needs && !o->skew_on) {
+        fprintf(stderr, "Error: %s needs --skew or --skew-keep\n", needs);
         return -1;
     }
     if (o->skew_cost && !o->skew_active) {

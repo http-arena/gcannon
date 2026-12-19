@@ -375,17 +375,9 @@ int templates_build(options_t *o, request_tpl_t **out, int *num)
     /* A GET of the URL */
     request_tpl_t *t = calloc(1, sizeof(request_tpl_t));
     if (!t) { fprintf(stderr, "Error: out of memory\n"); return -1; }
-
-    char *single_buf;
-    int request_len = http_build_pipeline(o->host, o->port, o->path, 1, &single_buf);
-    free(single_buf);
-
-    char *pipeline_buf;
-    http_build_pipeline(o->host, o->port, o->path, o->pipeline_depth, &pipeline_buf);
-
-    t->pipeline_buf = pipeline_buf;
-    t->request_len  = request_len;
-    t->pipeline_len = request_len * o->pipeline_depth;
+    t->pipeline_len = http_build_pipeline(o->host, o->port, o->path, o->pipeline_depth,
+                                          &t->pipeline_buf);
+    t->request_len  = t->pipeline_len / o->pipeline_depth;
     t->idempotent   = 1;   /* a GET */
     *out = t;
     *num = 1;
