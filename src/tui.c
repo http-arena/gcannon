@@ -4,6 +4,8 @@
 #include <string.h>
 #include <time.h>
 
+#include "report.h"
+
 /* ── ANSI escape codes ────────────────────────────────────────── */
 
 #define RST     "\033[0m"
@@ -76,40 +78,6 @@ static const char *spark[] = {
     "\xe2\x96\x85", "\xe2\x96\x86", "\xe2\x96\x87", "\xe2\x96\x88",
 };
 
-/* ── formatting helpers (same logic as stats.c, local copies) ── */
-
-static void fmt_latency(char *buf, size_t sz, uint64_t us)
-{
-    if (us < 1000)
-        snprintf(buf, sz, "%luus", us);
-    else if (us < 1000000)
-        snprintf(buf, sz, "%.2fms", us / 1000.0);
-    else
-        snprintf(buf, sz, "%.2fs", us / 1000000.0);
-}
-
-static void fmt_count(char *buf, size_t sz, uint64_t n)
-{
-    if (n >= 1000000)
-        snprintf(buf, sz, "%.2fM", n / 1000000.0);
-    else if (n >= 1000)
-        snprintf(buf, sz, "%.2fK", n / 1000.0);
-    else
-        snprintf(buf, sz, "%lu", n);
-}
-
-static void fmt_bytes(char *buf, size_t sz, double bps)
-{
-    if (bps >= 1073741824.0)
-        snprintf(buf, sz, "%.2fGB/s", bps / 1073741824.0);
-    else if (bps >= 1048576.0)
-        snprintf(buf, sz, "%.2fMB/s", bps / 1048576.0);
-    else if (bps >= 1024.0)
-        snprintf(buf, sz, "%.2fKB/s", bps / 1024.0);
-    else
-        snprintf(buf, sz, "%.0fB/s", bps);
-}
-
 /* ── progress bar ─────────────────────────────────────────────── */
 
 void tui_progress_init(int duration_sec)
@@ -151,10 +119,10 @@ void tui_progress_update(int elapsed, int duration,
     /* Line 2: live stats */
     char rps[32], resp[32], bw[32];
     uint64_t inst_rps = responses - prev_resp;
-    fmt_count(rps,  sizeof(rps),  inst_rps);
-    fmt_count(resp, sizeof(resp), responses);
+    format_count(rps,  sizeof(rps),  inst_rps);
+    format_count(resp, sizeof(resp), responses);
     if (elapsed > 0)
-        fmt_bytes(bw, sizeof(bw), (double)bytes_read / elapsed);
+        format_bytes(bw, sizeof(bw), (double)bytes_read / elapsed);
     else
         snprintf(bw, sizeof(bw), "0B/s");
 
@@ -189,7 +157,7 @@ void tui_progress_update(int elapsed, int duration,
             printf(" ");
 
         char peak_buf[32];
-        fmt_count(peak_buf, sizeof(peak_buf), peak);
+        format_count(peak_buf, sizeof(peak_buf), peak);
         printf("  " GRAY "peak" RST " " CYAN "%s" RST, peak_buf);
     }
     printf("\n");
@@ -300,10 +268,10 @@ static void print_histogram(const worker_stats_t *s, int num_buckets)
 
         char val[16], label[32];
         if (b_hi[i] == 0) {
-            fmt_latency(val, sizeof(val), b_lo[i]);
+            format_latency(val, sizeof(val), b_lo[i]);
             snprintf(label, sizeof(label), "> %8s", val);
         } else {
-            fmt_latency(val, sizeof(val), b_hi[i]);
+            format_latency(val, sizeof(val), b_hi[i]);
             snprintf(label, sizeof(label), LEQ " %8s", val);
         }
 
@@ -413,11 +381,11 @@ static void print_history_sparkline(const run_record_t *prev, int num_prev,
         int n = 0;
         for (int i = start; i < num_prev; i++) {
             vals[n] = prev[i].rps;
-            fmt_count(labels[n], sizeof(labels[n]), (uint64_t)prev[i].rps);
+            format_count(labels[n], sizeof(labels[n]), (uint64_t)prev[i].rps);
             n++;
         }
         vals[n] = current->rps;
-        fmt_count(labels[n], sizeof(labels[n]), (uint64_t)current->rps);
+        format_count(labels[n], sizeof(labels[n]), (uint64_t)current->rps);
         n++;
 
         double lo, hi;
@@ -426,9 +394,9 @@ static void print_history_sparkline(const run_record_t *prev, int num_prev,
         if (range == 0) range = 1;
 
         char top[32], mid[32], bot[32];
-        fmt_count(top, sizeof(top), (uint64_t)hi);
-        fmt_count(mid, sizeof(mid), (uint64_t)((hi + lo) / 2));
-        fmt_count(bot, sizeof(bot), (uint64_t)lo);
+        format_count(top, sizeof(top), (uint64_t)hi);
+        format_count(mid, sizeof(mid), (uint64_t)((hi + lo) / 2));
+        format_count(bot, sizeof(bot), (uint64_t)lo);
 
         render_graph("Req/s", vals, labels, n, CYAN, top, mid, bot, lo, range);
     }
@@ -440,11 +408,11 @@ static void print_history_sparkline(const run_record_t *prev, int num_prev,
         int n = 0;
         for (int i = start; i < num_prev; i++) {
             vals[n] = (double)prev[i].latency_avg_us;
-            fmt_latency(labels[n], sizeof(labels[n]), prev[i].latency_avg_us);
+            format_latency(labels[n], sizeof(labels[n]), prev[i].latency_avg_us);
             n++;
         }
         vals[n] = (double)current->latency_avg_us;
-        fmt_latency(labels[n], sizeof(labels[n]), current->latency_avg_us);
+        format_latency(labels[n], sizeof(labels[n]), current->latency_avg_us);
         n++;
 
         double lo, hi;
@@ -453,9 +421,9 @@ static void print_history_sparkline(const run_record_t *prev, int num_prev,
         if (range == 0) range = 1;
 
         char top[32], mid[32], bot[32];
-        fmt_latency(top, sizeof(top), (uint64_t)hi);
-        fmt_latency(mid, sizeof(mid), (uint64_t)((hi + lo) / 2));
-        fmt_latency(bot, sizeof(bot), (uint64_t)lo);
+        format_latency(top, sizeof(top), (uint64_t)hi);
+        format_latency(mid, sizeof(mid), (uint64_t)((hi + lo) / 2));
+        format_latency(bot, sizeof(bot), (uint64_t)lo);
 
         render_graph("Avg Latency", vals, labels, n, YELLOW, top, mid, bot, lo, range);
     }
@@ -472,17 +440,17 @@ void tui_print_results(const worker_stats_t *s, double elapsed_sec,
     char rps[32], bw[32], req[32], resp[32];
 
     uint64_t avg_us = s->latency_count ? s->latency_sum_us / s->latency_count : 0;
-    fmt_latency(avg,  sizeof(avg),  avg_us);
-    fmt_latency(p50,  sizeof(p50),  stats_percentile(s, 0.50));
-    fmt_latency(p90,  sizeof(p90),  stats_percentile(s, 0.90));
-    fmt_latency(p99,  sizeof(p99),  stats_percentile(s, 0.99));
-    fmt_latency(p999, sizeof(p999), stats_percentile(s, 0.999));
+    format_latency(avg,  sizeof(avg),  avg_us);
+    format_latency(p50,  sizeof(p50),  stats_percentile(s, 0.50));
+    format_latency(p90,  sizeof(p90),  stats_percentile(s, 0.90));
+    format_latency(p99,  sizeof(p99),  stats_percentile(s, 0.99));
+    format_latency(p999, sizeof(p999), stats_percentile(s, 0.999));
 
     double rps_val = elapsed_sec > 0 ? s->responses / elapsed_sec : 0;
-    fmt_count(rps,  sizeof(rps),  (uint64_t)rps_val);
-    fmt_bytes(bw,   sizeof(bw),   elapsed_sec > 0 ? s->bytes_read / elapsed_sec : 0);
-    fmt_count(req,  sizeof(req),  s->requests);
-    fmt_count(resp, sizeof(resp), s->responses);
+    format_count(rps,  sizeof(rps),  (uint64_t)rps_val);
+    format_bytes(bw,   sizeof(bw),   elapsed_sec > 0 ? s->bytes_read / elapsed_sec : 0);
+    format_count(req,  sizeof(req),  s->requests);
+    format_count(resp, sizeof(resp), s->responses);
 
     /* ── title ── */
     printf("\n");
@@ -619,10 +587,10 @@ void tui_print_results(const worker_stats_t *s, double elapsed_sec,
             char a[32], p5[32], p99b[32], p999b[32];
             char label[16];   /* "#" and any int, without gcc's truncation warning */
             snprintf(label, sizeof(label), "#%d", i);
-            fmt_latency(a,     sizeof(a),     h->count ? h->sum_us / h->count : 0);
-            fmt_latency(p5,    sizeof(p5),    hist_percentile(h, 0.50));
-            fmt_latency(p99b,  sizeof(p99b),  hist_percentile(h, 0.99));
-            fmt_latency(p999b, sizeof(p999b), hist_percentile(h, 0.999));
+            format_latency(a,     sizeof(a),     h->count ? h->sum_us / h->count : 0);
+            format_latency(p5,    sizeof(p5),    hist_percentile(h, 0.50));
+            format_latency(p99b,  sizeof(p99b),  hist_percentile(h, 0.99));
+            format_latency(p999b, sizeof(p999b), hist_percentile(h, 0.999));
             printf("    " GRAY BOX_V RST BOLD " %8s " RST
                    GRAY BOX_V RST CYAN " %8s " RST
                    GRAY BOX_V RST CYAN " %8s " RST
