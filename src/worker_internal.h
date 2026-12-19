@@ -7,6 +7,10 @@
    with them in place. */
 
 #include "worker.h"
+#include "constants.h"
+#include "http.h"
+#include "ktls.h"
+#include "ws.h"
 
 #include <errno.h>
 #include <stdio.h>

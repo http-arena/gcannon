@@ -11,6 +11,7 @@
 #include "constants.h"
 #include "report.h"
 #include "templates.h"
+#include "ws.h"
 
 volatile int g_running = 1;
 

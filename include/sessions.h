@@ -1,8 +1,6 @@
 #pragma once
 
 #include <stdint.h>
-#include <stdio.h>
-#include "constants.h"
 #include "ramp.h"
 #include "stats.h"
 

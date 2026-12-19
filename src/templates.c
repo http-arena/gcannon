@@ -9,7 +9,6 @@
 
 #include "templates.h"
 #include "constants.h"
-#include "http.h"
 #include "options.h"
 #include "xalloc.h"
 

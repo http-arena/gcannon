@@ -6,15 +6,10 @@
 #include <sys/socket.h>
 #include <time.h>
 
-#include "constants.h"
 #include "stats.h"
-#include "http.h"
-#include "ws.h"
-#include "ktls.h"
 #include "sessions.h"
 #include "templates.h"
 
-struct ssl_st;
 struct ssl_ctx_st;
 struct gc_conn;
 struct sess_slot;
