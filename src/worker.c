@@ -622,53 +622,34 @@ void tls_step(worker_t *w, gc_conn_t *c, const int conn_idx)
     reconnect(w, conn_idx);
 }
 
-/* ── init ──────────────────────────────────────────────────────────── */
+/* An allocation the worker can't run without: exit if it failed */
+static void *need(void *p, const int id, const char *what)
+{
+    if (!p) {
+        fprintf(stderr, "[w%d] %s: out of memory\n", id, what);
+        exit(1);
+    }
+    return p;
+}
 
-void worker_init(worker_t *w,
-                 const int id,
-                 const struct sockaddr_in *addrs,
-                 const int num_addrs,
-                 request_tpl_t *templates,
-                 const int num_templates,
-                 const int pipeline_depth,
-                 const int num_conns,
-                 const int conn_offset,
-                 const int requests_per_conn,
-                 const int expected_status,
-                 const int ws_mode,
-                 const char *ws_host,
-                 const int ws_port,
-                 const char *ws_path,
-                 const uint8_t *ws_payload,
-                 const int ws_payload_len,
+void worker_init(worker_t *w, const int id,
+                 const struct sockaddr_in *addrs, const int num_addrs,
+                 request_tpl_t *templates, const int num_templates, const int pipeline_depth,
+                 const int num_conns, const int conn_offset, const int requests_per_conn,
+                 const int expected_status, const int ws_mode,
+                 const char *ws_host, const int ws_port, const char *ws_path,
+                 const uint8_t *ws_payload, const int ws_payload_len,
                  const int recv_buf_size,
-                 const int cqe_latency,
-                 const int per_tpl_latency,
-                 const int tls,
-                 const char *tls_sni,
-                 const uint64_t interval_ns,
-                 const uint64_t epoch_ns,
-                 const int total_conns,
-                 const int connect_limit,
-                 const int conn_target,
-                 const uint64_t ramp_p99_us,
-                 const int num_active,
-                 const int active_offset,
-                 const int total_active,
-                 const int ramp_floor,
-                 const uint64_t ramp_up_ns,
-                 const double ramp_frac,
-                 const uint64_t slot_ns,
-                 const uint64_t slot_base_ns,
-                 const int spread_slots,
-                 const int skew_looks,
-                 const int cost_heavy,
-                 const int cost_total,
-                 const uint64_t seed,
-                 const int seed_set,
-                 const int no_catch_up,
-                 const sess_plan_t *plan,
-                 volatile int *running)
+                 const int cqe_latency, const int per_tpl_latency,
+                 const int tls, const char *tls_sni,
+                 const uint64_t interval_ns, const uint64_t epoch_ns, const int total_conns,
+                 const int connect_limit, const int conn_target, const uint64_t ramp_p99_us,
+                 const int num_active, const int active_offset, const int total_active,
+                 const int ramp_floor, const uint64_t ramp_up_ns, const double ramp_frac,
+                 const uint64_t slot_ns, const uint64_t slot_base_ns, const int spread_slots,
+                 const int skew_looks, const int cost_heavy, const int cost_total,
+                 const uint64_t seed, const int seed_set, const int no_catch_up,
+                 const sess_plan_t *plan, volatile int *running)
 {
     memset(w, 0, sizeof(*w));
 
@@ -724,85 +705,54 @@ void worker_init(worker_t *w,
         w->stats.num_tpl_latency = num_templates;
     }
 
-    if (num_active < num_conns) {
-        w->idle = calloc(1, sizeof(*w->idle));
-        if (!w->idle) {
-            fprintf(stderr, "[w%d] calloc: out of memory\n", id);
-            exit(1);
-        }
-    }
+    if (num_active < num_conns)
+        w->idle = need(calloc(1, sizeof(*w->idle)), id, "calloc");
 
     if (skew_looks > 0) {
-        w->look_cpu  = malloc((size_t)num_active * skew_looks * sizeof(*w->look_cpu));
-        w->look_resp = calloc(num_active, sizeof(*w->look_resp));
-        w->look_gen  = calloc(num_active, sizeof(*w->look_gen));
-        w->quiet     = calloc(num_active, sizeof(*w->quiet));
-        if (!w->look_cpu || !w->look_resp || !w->look_gen || !w->quiet) {
-            fprintf(stderr, "[w%d] calloc: out of memory\n", id);
-            exit(1);
-        }
+        w->look_cpu  = need(malloc((size_t)num_active * skew_looks * sizeof(*w->look_cpu)),
+                            id, "calloc");
+        w->look_resp = need(calloc(num_active, sizeof(*w->look_resp)), id, "calloc");
+        w->look_gen  = need(calloc(num_active, sizeof(*w->look_gen)), id, "calloc");
+        w->quiet     = need(calloc(num_active, sizeof(*w->quiet)), id, "calloc");
     }
 
     if (ramp_p99_us || w->timeline || skew_looks > 0 || plan) {
         /* What main reads at the end of each step (CTL_SNAPSHOT), or of
            --skew's even window, or at each cut of --session-rate's timeline */
-        w->snap = calloc(1, sizeof(*w->snap));
-        if (!w->snap) {
-            fprintf(stderr, "[w%d] calloc: out of memory\n", id);
-            exit(1);
-        }
+        w->snap = need(calloc(1, sizeof(*w->snap)), id, "calloc");
         if (w->stats.tpl_latency) {
-            w->snap->tpl_latency = calloc(num_templates, sizeof(latency_hist_t));
-            if (!w->snap->tpl_latency) {
-                fprintf(stderr, "[w%d] calloc: out of memory\n", id);
-                exit(1);
-            }
+            w->snap->tpl_latency = need(calloc(num_templates, sizeof(latency_hist_t)),
+                                        id, "calloc");
             w->snap->num_tpl_latency = num_templates;
         }
     }
 
     if (ws_mode && ws_host) {
-        /* Build upgrade request */
-        w->ws_upgrade_buf = malloc(1024);
-        if (!w->ws_upgrade_buf) {
-            fprintf(stderr, "[w%d] malloc: out of memory\n", id);
-            exit(1);
-        }
+        w->ws_upgrade_buf = need(malloc(1024), id, "malloc");
         w->ws_upgrade_len = ws_build_upgrade_request(w->ws_upgrade_buf, 1024,
                                                       ws_host, ws_port, ws_path);
-        /* Build pipelined WS frames: pipeline_depth copies */
+        /* pipeline_depth copies of the frame, to send any number of them at once */
         uint8_t single_frame[256];
         const int frame_len = ws_build_frame(single_frame, ws_payload, ws_payload_len);
         w->ws_frame_len = frame_len;
         w->ws_pipeline_len = frame_len * pipeline_depth;
-        w->ws_frame_buf = malloc(w->ws_pipeline_len);
-        if (!w->ws_frame_buf) {
-            fprintf(stderr, "[w%d] malloc: out of memory\n", id);
-            exit(1);
-        }
+        w->ws_frame_buf = need(malloc(w->ws_pipeline_len), id, "malloc");
         for (int i = 0; i < pipeline_depth; i++)
             memcpy(w->ws_frame_buf + i * frame_len, single_frame, frame_len);
     }
 
-    /* io_uring */
-    struct io_uring_params params = {0};
-    params.flags = IORING_SETUP_SINGLE_ISSUER | IORING_SETUP_DEFER_TASKRUN;
-
-    const int ret = io_uring_queue_init_params(RING_ENTRIES, &w->ring, &params);
+    struct io_uring_params params = {
+        .flags = IORING_SETUP_SINGLE_ISSUER | IORING_SETUP_DEFER_TASKRUN,
+    };
+    int ret = io_uring_queue_init_params(RING_ENTRIES, &w->ring, &params);
     if (ret < 0) {
         fprintf(stderr, "[w%d] io_uring_queue_init: %s\n", id, strerror(-ret));
         exit(1);
     }
-
-    /* Provided buffer ring */
-    {
-        int bret;
-        w->buf_ring = io_uring_setup_buf_ring(&w->ring, BUF_RING_ENTRIES,
-                                               BUFFER_RING_BGID, 0, &bret);
-        if (!w->buf_ring) {
-            fprintf(stderr, "[w%d] setup_buf_ring: %s\n", id, strerror(-bret));
-            exit(1);
-        }
+    w->buf_ring = io_uring_setup_buf_ring(&w->ring, BUF_RING_ENTRIES, BUFFER_RING_BGID, 0, &ret);
+    if (!w->buf_ring) {
+        fprintf(stderr, "[w%d] setup_buf_ring: %s\n", id, strerror(-ret));
+        exit(1);
     }
 
     /* recvmsg template for kTLS sockets: no address, room for the
@@ -816,7 +766,6 @@ void worker_init(worker_t *w,
         exit(1);
     }
     memset(w->buf_slab, 0, slab_size);
-
     for (int i = 0; i < BUF_RING_ENTRIES; i++) {
         uint8_t *a = w->buf_slab + (size_t)i * w->recv_buf_size;
         io_uring_buf_ring_add(w->buf_ring, a, w->recv_buf_size,
@@ -824,11 +773,10 @@ void worker_init(worker_t *w,
     }
     io_uring_buf_ring_advance(w->buf_ring, BUF_RING_ENTRIES);
 
-    /* Connection array */
-    w->conns = calloc(num_conns, sizeof(gc_conn_t));
-    if (!w->conns) {
-        fprintf(stderr, "[w%d] calloc: out of memory\n", id);
-        exit(1);
+    w->conns = need(calloc(num_conns, sizeof(gc_conn_t)), id, "calloc");
+    for (int i = 0; i < num_conns; i++) {
+        w->conns[i].fd = -1;
+        w->conns[i].state = CONN_CLOSED;
     }
 
     if (tls) {
@@ -845,17 +793,7 @@ void worker_init(worker_t *w,
            paced request's latency. */
         prctl(PR_SET_TIMERSLACK, 1UL, 0, 0, 0);
         w->pace_cap  = num_active + 64;
-        w->pace_heap = malloc((size_t)w->pace_cap * sizeof(*w->pace_heap));
-        if (!w->pace_heap) {
-            fprintf(stderr, "[w%d] pace heap: out of memory\n", id);
-            exit(1);
-        }
-    }
-
-    for (int i = 0; i < num_conns; i++) {
-        w->conns[i].fd = -1;
-        w->conns[i].state = CONN_CLOSED;
-        w->conns[i].gen = 0;
+        w->pace_heap = need(malloc((size_t)w->pace_cap * sizeof(*w->pace_heap)), id, "pace heap");
     }
 
     /* --session-rate: connections open as sessions arrive, none now */
