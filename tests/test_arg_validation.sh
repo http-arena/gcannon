@@ -125,6 +125,16 @@ expect_rejected "fewer conns than threads" "$DEAD_URL" -c 2 -t 4 -d 1s
 
 expect_accepted "valid run" -c 4 -t 2 -d 1s
 
+# --raw and --raw-dir: a file that can't be a template is refused before it is
+# read; --raw-dir lists regular files only, and refuses an empty one
+mkdir "$TMP/raw"
+: >"$TMP/raw/empty.raw"
+R=(-c 4 -t 1 -d 1s)
+expect_refused "--raw a directory"           "'$TMP/raw' is not a regular file" "$DEAD_URL" "${R[@]}" --raw "$TMP/raw"
+expect_refused "--raw a pipe"                "is not a regular file" "$DEAD_URL" "${R[@]}" --raw <(printf 'GET / HTTP/1.1\r\n\r\n')
+expect_refused "--raw an empty file"         "'$TMP/raw/empty.raw' is empty" "$DEAD_URL" "${R[@]}" --raw "$TMP/raw/empty.raw"
+expect_refused "--raw-dir, an empty file"    "'$TMP/raw/empty.raw' is empty" "$DEAD_URL" "${R[@]}" --raw-dir "$TMP/raw"
+
 # --session-rate: what it refuses, and what it needs
 S=(--session-rate 100 --session-requests 5)
 C="cannot be combined with"

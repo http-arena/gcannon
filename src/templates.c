@@ -134,9 +134,19 @@ static char *load_file(const char *path, int *out_len)
         refuse("cannot open raw request file '%s'", path);
         return NULL;
     }
-    fseek(f, 0, SEEK_END);
-    const long sz = ftell(f);
-    fseek(f, 0, SEEK_SET);
+    /* Only a regular file has a size to read up to: a pipe or a directory is
+       refused, and so is an empty file, which would send nothing */
+    struct stat st;
+    int rc = 0;
+    if (fstat(fileno(f), &st) != 0 || !S_ISREG(st.st_mode))
+        rc = refuse("'%s' is not a regular file", path);
+    else if (st.st_size == 0)
+        rc = refuse("'%s' is empty", path);
+    if (rc < 0) {
+        fclose(f);
+        return NULL;
+    }
+    const long sz = st.st_size;
     /* one byte more, NUL: the Host header fallback reads it with strstr */
     char *buf = xmalloc(sz + 1);
     if ((long)fread(buf, 1, sz, f) != sz) {

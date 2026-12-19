@@ -45,7 +45,7 @@ gcannon http://localhost:8080 --raw get.raw,post.raw -c 256 -t 4 -d 5s
 | `-p` | 1 | Pipeline depth (max 64) |
 | `-r` | unlimited | Requests per connection (reconnects after N) |
 | `-s` | 200 | Expected HTTP status code |
-| `--raw` | | Comma-separated raw request files |
+| `--raw` | | Comma-separated raw request files, each a regular file that isn't empty |
 | `--raw-dir` | | Every regular file in this directory whose name does not start with `.`, sorted by name, one template each (up to 65,536). Instead of `--raw`. See [Thousands of templates](#thousands-of-templates---raw-dir) |
 | `--seed` | | Seed the placeholders' random values (an unsigned 64-bit integer): with the same seed, a connection sends the same values on every run. With `--session-rate` it also fixes each thread's arrivals and what its sessions draw, for a given `-t` |
 | `--ws` | | WebSocket echo mode |
@@ -143,7 +143,7 @@ Each request hits a different ID. No contention, no exhaustion, no 404 storms.
 gcannon http://127.0.0.1:8080 --raw-dir bodies/ -c 4096 -t 64 -d 15s -r 25 --seed 12345
 ```
 
-`--raw-dir` loads every regular file in the directory whose name does not start with `.`, sorted by name in byte order, one template each: the same templates in the same order on any machine. It takes up to 65,536, and can't be combined with `--raw`. Connections take them as they take `--raw`'s: connection *g* starts on template *g* mod the count, and moves to the next each time it reopens (with `-r`, after its last request).
+`--raw-dir` loads every regular file in the directory whose name does not start with `.`, sorted by name in byte order, one template each: the same templates in the same order on any machine. An empty one is refused. It takes up to 65,536, and can't be combined with `--raw`. Connections take them as they take `--raw`'s: connection *g* starts on template *g* mod the count, and moves to the next each time it reopens (with `-r`, after its last request).
 
 A run with that many templates is one workload over many bodies, so nothing is reported per template once there are more than 64: the `Per-template` lines and `--json`'s `per_template` are left out, and `--per-tpl-latency` is refused (each template's histogram is ~234 KB a thread).
 
