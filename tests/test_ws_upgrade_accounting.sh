@@ -70,7 +70,7 @@ if ! start_ws refuse --refuse-every 2 --refuse-status "200 OK"; then
     echo "    FAIL  refusing server never started"
     failures=$((failures + 1))
 else
-    json="$(HOME="$TMP" "$GCANNON" "http://127.0.0.1:$PORT/ws" --ws \
+    json="$("$GCANNON" "http://127.0.0.1:$PORT/ws" --ws \
                 -c 8 -t 2 -p 1 -d 3s -r 20 --json 2>/dev/null)"
 
     if [[ -z "$json" ]]; then
@@ -103,7 +103,7 @@ print("%s\t%s\t%s\t%s" % (resp, ok2, fail, "; ".join(bad)))
     fi
 
     # The human-readable warning must stay believable, never wrap to ~2^64.
-    out="$(HOME="$TMP" "$GCANNON" "http://127.0.0.1:$PORT/ws" --ws \
+    out="$("$GCANNON" "http://127.0.0.1:$PORT/ws" --ws \
                -c 8 -t 2 -p 1 -d 3s -r 20 2>&1)"
     warn="$(grep -o 'WARNING: [0-9]*/[0-9]* responses' <<<"$out")"
     if [[ -n "$warn" ]]; then
@@ -127,7 +127,7 @@ if ! start_ws plain; then
     echo "    FAIL  echo server never started"
     failures=$((failures + 1))
 else
-    json="$(HOME="$TMP" "$GCANNON" "http://127.0.0.1:$PORT/ws" --ws \
+    json="$("$GCANNON" "http://127.0.0.1:$PORT/ws" --ws \
                 -c 8 -t 2 -p 1 -d 3s --json 2>/dev/null)"
     result="$(printf '%s' "$json" | python3 -c '
 import json, sys
@@ -157,7 +157,7 @@ if ! start_ws long --payload 1000; then
     echo "    FAIL  long-message server never started"
     failures=$((failures + 1))
 else
-    json="$(HOME="$TMP" "$GCANNON" "http://127.0.0.1:$PORT/ws" --ws-msg "$msg" \
+    json="$("$GCANNON" "http://127.0.0.1:$PORT/ws" --ws-msg "$msg" \
                 -c 2 -t 1 -p 2 -d 1s --json 2>/dev/null)"
     rc=$?
     resp="$(printf '%s' "$json" | python3 -c 'import json, sys; print(json.load(sys.stdin)["responses"])' 2>/dev/null)"
@@ -175,7 +175,7 @@ if ! start_ws longpath; then
     echo "    FAIL  long-path server never started"
     failures=$((failures + 1))
 else
-    json="$(HOME="$TMP" "$GCANNON" "http://127.0.0.1:$PORT$path" --ws \
+    json="$("$GCANNON" "http://127.0.0.1:$PORT$path" --ws \
                 -c 2 -t 1 -d 1s --warmup-max 2s --json 2>/dev/null)"
     rc=$?
     resp="$(printf '%s' "$json" | python3 -c 'import json, sys; print(json.load(sys.stdin)["responses"])' 2>/dev/null)"

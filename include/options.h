@@ -41,9 +41,7 @@ typedef struct options {
     int         recv_buf_size;
     int         cqe_latency;
     int         per_tpl_latency;
-    int         tui_mode;
     int         json_mode;
-    int         hist_buckets;         /* 0 = default (10) */
 
     ramp_plan_t ramp;                 /* --ramp-p99; x2 unless --ramp-step */
     int         ramp_up_sec;          /* --ramp-up */
@@ -77,8 +75,8 @@ typedef struct options {
 } options_t;
 
 /* The command line into o, checked as far as it can be before the target is
-   resolved. -1 to go on, or else the exit code: --version, --clear-history,
-   usage or a refusal, which it has printed. */
+   resolved. -1 to go on, or else the exit code: --version, usage or a
+   refusal, which it has printed. */
 int options_parse(options_t *o, int argc, char **argv);
 
 /* The URL into host, port, path and address, and whether this kernel can do

@@ -40,7 +40,7 @@
 #   tries 1        --ramp-tries 1: a failing step is not measured again
 #   arg errors     --ramp needs --ramp-p99 or --ramp-up, --ramp-step and
 #                  --ramp-tries need --ramp-p99, which needs a unit, stays under
-#                  5s, and refuses --tui; --ramp sits between -t and -c;
+#                  5s; --ramp sits between -t and -c;
 #                  --ramp-step takes x<factor> or +<n>; --ramp-tries 1 to 10
 #   no ramp        without --ramp-p99 the output carries no ramp lines
 #
@@ -96,7 +96,7 @@ start_server() {
 # step joined by commas - each step's connections, retry, pass, p99, set_up
 # and active - so a check can compare whole sequences.
 run_ramp() {
-    HOME="$TMP" "$GCANNON" "$@" --json 2>/dev/null >"$TMP/run.json"
+    "$GCANNON" "$@" --json 2>/dev/null >"$TMP/run.json"
     local rc=$?
     python3 -c '
 import json, sys
@@ -192,7 +192,7 @@ fi
 
 # ── no step: 1 ms is out of reach of a 2 ms-per-request server ──
 if [[ -n "${SERIAL_PORT:-}" ]]; then
-    out="$(HOME="$TMP" "$GCANNON" "http://127.0.0.1:$SERIAL_PORT/" -t 1 -c 8 -d 1s \
+    out="$("$GCANNON" "http://127.0.0.1:$SERIAL_PORT/" -t 1 -c 8 -d 1s \
            --ramp 1 --ramp-p99 1ms 2>&1)"; rc=$?
     lines="$(grep -cE '^ +1 .*p99 over 1\.00ms' <<<"$out")"
     if (( rc == 1 )) && [[ "$lines" == 2 ]] &&
@@ -207,7 +207,7 @@ fi
 # ── steps: +n steps, each window's edges marked on stderr ──
 IFS=$'\t' read -r rc conns max stopped steps _ passes _ setup _ <<<"$(run_ramp \
     "http://127.0.0.1:$FAST_PORT/" -t 2 -c 8 -d 1s --ramp 2 --ramp-step +2 --ramp-p99 1s)"
-edges="$(HOME="$TMP" "$GCANNON" "http://127.0.0.1:$FAST_PORT/" -t 2 -c 8 -d 1s --ramp 2 --ramp-step +2 \
+edges="$("$GCANNON" "http://127.0.0.1:$FAST_PORT/" -t 2 -c 8 -d 1s --ramp 2 --ramp-step +2 \
     --ramp-p99 1s --json 2>&1 >/dev/null | grep -cE '^gcannon: step [0-9]+ window (open, [0-9]+ connections|closed)$')"
 if [[ "$rc" == 0 && "$max" == 8 && "$conns" == 8 && "$stopped" == ceiling && "$edges" == 10 &&
       "$steps" == "2,4,6,8,8" && "$passes" == "true,true,true,true,true" && "$setup" == "$steps" ]]; then
@@ -231,7 +231,7 @@ else
 fi
 
 # ── paced: --rate with the step ramp, one request a second per connection ──
-HOME="$TMP" "$GCANNON" "http://127.0.0.1:$FAST_PORT/" -t 2 -c 64 -d 2s --ramp 16 --ramp-step +16 \
+"$GCANNON" "http://127.0.0.1:$FAST_PORT/" -t 2 -c 64 -d 2s --ramp 16 --ramp-step +16 \
     --ramp-p99 1s --rate 64 --json 2>/dev/null >"$TMP/paced.json"
 rc=$?
 got="$(python3 -c '
@@ -321,7 +321,7 @@ fi
 # ── ctrl-c ──
 interrupt() {   # $1: seconds before SIGINT; then gcannon's arguments
     local after="$1"; shift
-    HOME="$TMP" "$GCANNON" "$@" >"$TMP/intr.out" 2>"$TMP/intr.err" &
+    "$GCANNON" "$@" >"$TMP/intr.out" 2>"$TMP/intr.err" &
     local pid=$!
     sleep "$after"
     kill -INT "$pid"
@@ -353,7 +353,7 @@ fi
 check_err() {
     local name="$1" want="$2"; shift 2
     local out rc
-    out="$(HOME="$TMP" "$GCANNON" "$@" 2>&1)"; rc=$?
+    out="$("$GCANNON" "$@" 2>&1)"; rc=$?
     if (( rc != 0 )) && grep -q -- "$want" <<<"$out"; then
         pass "$name" "$(head -1 <<<"$out")"
     else
@@ -370,7 +370,6 @@ check_err "ramp-tries x"        "from 1 to 10 (got 'x')"        "$U" -c 8 -t 1 -
 check_err "p99 with no unit"    "with its unit"     "$U" -c 8 -t 1 -d 1s --ramp-p99 5
 check_err "p99 of 0"            "with its unit"     "$U" -c 8 -t 1 -d 1s --ramp-p99 0ms
 check_err "p99 of 5s"           "under 5s"          "$U" -c 8 -t 1 -d 1s --ramp-p99 5s
-check_err "p99 with --tui"      "with --tui"        "$U" -c 8 -t 1 -d 1s --ramp-p99 5ms --tui
 check_err "ramp below -t"       "at least -t"       "$U" -c 8 -t 2 -d 1s --ramp-p99 5ms --ramp 1
 check_err "ramp above -c"       "above -c"          "$U" -c 8 -t 1 -d 1s --ramp-p99 5ms --ramp 9
 check_err "ramp-step x1"        "ramp-step takes"   "$U" -c 8 -t 1 -d 1s --ramp-p99 5ms --ramp-step x1
@@ -378,8 +377,8 @@ check_err "ramp-step +0"        "ramp-step takes"   "$U" -c 8 -t 1 -d 1s --ramp-
 check_err "ramp-step 2"         "ramp-step takes"   "$U" -c 8 -t 1 -d 1s --ramp-p99 5ms --ramp-step 2
 
 # ── no ramp: nothing changes without --ramp-p99 ──
-out="$(HOME="$TMP" "$GCANNON" "http://127.0.0.1:$FAST_PORT/" -c 8 -t 1 -d 1s 2>&1)"
-json="$(HOME="$TMP" "$GCANNON" "http://127.0.0.1:$FAST_PORT/" -c 8 -t 1 -d 1s --json 2>/dev/null)"
+out="$("$GCANNON" "http://127.0.0.1:$FAST_PORT/" -c 8 -t 1 -d 1s 2>&1)"
+json="$("$GCANNON" "http://127.0.0.1:$FAST_PORT/" -c 8 -t 1 -d 1s --json 2>/dev/null)"
 if grep -qE '^  Ramp:|per step' <<<"$out"; then
     fail "no ramp" "ramp lines printed without --ramp-p99"
 elif grep -q '"ramp"' <<<"$json"; then

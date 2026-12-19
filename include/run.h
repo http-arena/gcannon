@@ -51,7 +51,7 @@ void run_join(run_t *r);
 int  run_steps(run_t *r);
 int  run_window(run_t *r);
 
-/* Save the run to the history and print its results. Returns the exit code. */
+/* Print the run's results. Returns the exit code. */
 int  run_report(run_t *r);
 
 /* Free the run: its workers, joined, its templates and its results */

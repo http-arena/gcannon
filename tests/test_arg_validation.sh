@@ -95,7 +95,7 @@ expect_accepted() {
         return
     fi
 
-    out="$(HOME="$TMP" "$GCANNON" "http://127.0.0.1:$port/" "$@" 2>&1)"; rc=$?
+    out="$("$GCANNON" "http://127.0.0.1:$port/" "$@" 2>&1)"; rc=$?
 
     if (( rc >= 128 )); then
         printf '    FAIL  %-26s died from signal %d\n' "$desc" $(( rc - 128 ))
@@ -138,7 +138,6 @@ expect_refused "sessions with --ramp"        "$C --ramp"          "$DEAD_URL" -c
 expect_refused "sessions with --ramp-step"   "$C --ramp-step"     "$DEAD_URL" -c 8 -d 1s "${S[@]}" --ramp-step x2
 expect_refused "sessions with --skew"        "$C --skew"          "$DEAD_URL" -c 8 -d 1s "${S[@]}" --skew 50%
 expect_refused "sessions with --skew-keep"   "$C --skew-keep"     "$DEAD_URL" -c 8 -d 1s "${S[@]}" --skew-keep 2
-expect_refused "sessions with --tui"         "$C --tui"           "$DEAD_URL" -c 8 -d 1s "${S[@]}" --tui
 expect_refused "sessions with --connect-limit" "$C --connect-limit" "$DEAD_URL" -c 8 -d 1s "${S[@]}" --connect-limit 4
 expect_refused "sessions with --warmup-max"  "$C --warmup-max"    "$DEAD_URL" -c 8 -d 1s "${S[@]}" --warmup-max 5s
 expect_refused "sessions, no requests"       "needs --session-requests" "$DEAD_URL" -c 8 -d 1s --session-rate 100

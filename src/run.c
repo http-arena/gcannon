@@ -9,10 +9,8 @@
 
 #include "run.h"
 #include "constants.h"
-#include "history.h"
 #include "report.h"
 #include "templates.h"
-#include "tui.h"
 
 volatile int g_running = 1;
 
@@ -50,11 +48,10 @@ static void print_banner(const run_t *r)
 {
     const options_t *o = r->o;
     printf("gcannon v%s", GCANNON_VERSION);
-    if (o->ws_mode || o->tui_mode || o->cqe_latency || o->per_tpl_latency) {
+    if (o->ws_mode || o->cqe_latency || o->per_tpl_latency) {
         printf(" [");
         int first = 1;
         if (o->ws_mode)        { printf("WS");             first = 0; }
-        if (o->tui_mode)       { printf("%sTUI",   first ? "" : ", "); first = 0; }
         if (o->cqe_latency)    { printf("%sCQE",   first ? "" : ", "); first = 0; }
         if (o->per_tpl_latency){ printf("%sTPL",   first ? "" : ", "); first = 0; }
         printf("]");
@@ -259,8 +256,7 @@ int run_window(run_t *r)
 
     if (!g_running) {
         /* Ctrl-C before the clock started. Nothing was measured, so there is
-         * no result to print (elapsed would be ~0 and the rate absurd) and
-         * none to add to the run history. */
+         * no result to print (elapsed would be ~0 and the rate absurd). */
         run_join(r);
         fprintf(stderr, "Interrupted during warmup; nothing was measured\n");
         return 130;   /* 128 + SIGINT, as a shell reports an interrupted command */
@@ -281,31 +277,8 @@ int run_window(run_t *r)
     if (o->timeline_on) {
         run_timeline(r, &timeline, &start_time);
     } else {
-        /* Wait for duration (with optional TUI progress bar) */
-        uint64_t prev_responses = 0, *rps_history = NULL;
-        if (o->tui_mode) {
-            rps_history = calloc(o->duration_sec > 0 ? o->duration_sec : 1, sizeof(uint64_t));
-            tui_progress_init(o->duration_sec);
-        }
-        int ticks = 0;
-        while (g_running && ticks < o->duration_sec) {
+        for (int ticks = 0; g_running && ticks < o->duration_sec; ticks++)
             nanosleep(&(struct timespec){ .tv_sec = 1, .tv_nsec = 0 }, NULL);
-            ticks++;
-
-            if (o->tui_mode) {
-                uint64_t snap_resp = 0, snap_bytes = 0;
-                for (int i = 0; i < num_threads; i++) {
-                    snap_resp  += ctxs[i].worker.stats.responses;
-                    snap_bytes += ctxs[i].worker.stats.bytes_read;
-                }
-                rps_history[ticks - 1] = snap_resp - prev_responses;
-                tui_progress_update(ticks, o->duration_sec,
-                                    snap_resp, snap_bytes, prev_responses,
-                                    rps_history, ticks);
-                prev_responses = snap_resp;
-            }
-        }
-        free(rps_history);
     }
     /* --rate: the window is over but every connection is still open; what a
        wrapper samples now excludes the teardown (a million closes) below */
@@ -344,23 +317,6 @@ int run_window(run_t *r)
 int run_report(run_t *r)
 {
     const options_t *o = r->o;
-    history_file_t *history = calloc(1, sizeof(history_file_t));
-    run_record_t current_record = {0};
-    if (history) history_load(history);
-
-    int num_prev = history ? history->count : 0;
-    run_record_t *prev_runs = NULL;
-    if (num_prev > 0) {
-        prev_runs = xcalloc(num_prev, sizeof(run_record_t));
-        memcpy(prev_runs, history->runs, num_prev * sizeof(run_record_t));
-    }
-
-    history_build_record(&current_record, &r->total, r->elapsed,
-                         o->host, o->port, o->path,
-                         r->conns, o->num_threads,
-                         o->pipeline_depth, o->duration_sec);
-    if (history) history_save(history, &current_record);
-
     if (o->json_mode) {
         char target[sizeof(o->host) + 16 + sizeof(o->path)];
         if (o->port == 80)
@@ -375,12 +331,6 @@ int run_report(run_t *r)
                          o->timeline_on ? &r->tl : NULL,
                          o->skew_on ? &r->skew : NULL,
                          o->sess_on ? &r->sess : NULL);
-    } else if (o->tui_mode) {
-        tui_print_results(&r->total, r->elapsed, r->num_templates, o->expected_status,
-                          o->hist_buckets, prev_runs, num_prev, &current_record,
-                          o->ws_mode);
-        if (o->rate > 0) stats_print_rate(&r->total, r->elapsed, o->rate, o->num_connections,
-                                          o->no_catch_up);
     } else {
         stats_print(&r->total, r->elapsed, r->num_templates, o->ws_mode);
         if (o->rate > 0) stats_print_rate(&r->total, r->elapsed, r->rate,
@@ -391,14 +341,12 @@ int run_report(run_t *r)
         if (o->skew_on) skew_print_result(&r->skew);
         if (o->sess_on) sess_print_result(&r->sess);
     }
-    free(history);
-    free(prev_runs);
 
     /* Check for unexpected status codes (exit code) */
     const uint64_t unexpected = unexpected_responses(&r->total, o->expected_status);
     int exit_code = 0;
     if (unexpected > 0 && r->total.responses > 0) {
-        if (!o->tui_mode && !o->json_mode)
+        if (!o->json_mode)
             printf("\n  WARNING: %lu/%lu responses (%.1f%%) had unexpected status (expected %dxx)\n",
                    unexpected, r->total.responses,
                    100.0 * unexpected / r->total.responses, o->expected_status / 100);

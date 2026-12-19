@@ -76,9 +76,7 @@ run_mode() {
     start_server "$mode" || { failures=$((failures + 1)); return; }
     port="$(server_port "$mode")"
 
-    # HOME is redirected so the run does not append to the user's real
-    # ~/.gcannon/history.bin.
-    json="$(HOME="$TMP" "$GCANNON" "http://127.0.0.1:$port/" \
+    json="$("$GCANNON" "http://127.0.0.1:$port/" \
                 -c "$CONNS" -t "$THREADS" -d "$DURATION" -p 1 --json 2>"$TMP/$mode.gc.err")"
 
     if [[ -z "$json" ]]; then

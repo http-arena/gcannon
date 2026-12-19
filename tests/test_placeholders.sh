@@ -72,8 +72,7 @@ stop_server() {
     wait "$SERVER" 2>/dev/null
 }
 
-# gc <args...>: gcannon with its history kept out of $HOME
-gc() { HOME="$TMP" "$GCANNON" "$@"; }
+gc() { "$GCANNON" "$@"; }
 
 # make_tpl <file> <request line> <body>: a raw request whose Content-Length
 # counts every placeholder at the width it is sent at

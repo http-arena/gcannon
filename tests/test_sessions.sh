@@ -119,7 +119,7 @@ stop_server() {
 # Runs gcannon with --json: its exit code in $rc, the JSON in $TMP/run.json,
 # stderr in $TMP/run.err.
 run_json() {
-    HOME="$TMP" "$GCANNON" "$@" --json >"$TMP/run.json" 2>"$TMP/run.err"
+    "$GCANNON" "$@" --json >"$TMP/run.json" 2>"$TMP/run.err"
     rc=$?
 }
 
@@ -293,7 +293,7 @@ run_json "http://127.0.0.1:$FAST_PORT/" -c 2 -t 1 -d 1s --session-rate 200 \
 check "dropped" "" \
     'rc == 1 and w("fail") == ["dropped", "dropped"] and w("retry") == [False, True] and all(x["dropped"] > 50 and x["open"] <= 2 for x in st) and s["stopped"] == "dropped" and s["max_rate"] == 0 and s["best"] == -1' \
     '"dropped %s, exit %d" % (w("dropped"), rc)'
-out="$(HOME="$TMP" "$GCANNON" "http://127.0.0.1:$FAST_PORT/" -c 2 -t 1 -d 1s --session-rate 200 \
+out="$("$GCANNON" "http://127.0.0.1:$FAST_PORT/" -c 2 -t 1 -d 1s --session-rate 200 \
        --session-requests 5 --session-think 10ms 2>/dev/null)"
 if grep -q 'Sessions:   passed at no step; at 200, [0-9]* sessions found no free slot (-c)' <<<"$out" &&
    grep -q 'found no free slot (-c), measuring again' <<<"$out"; then
@@ -305,7 +305,7 @@ fi
 # ── same rate: 100, 100, then 150 a second, with --settle 1s. The marks are
 #    timed as they come: from the first window's close to the second's open
 #    there is no settle, and from the second's close to the third's, one ──
-HOME="$TMP" "$GCANNON" "http://127.0.0.1:$FAST_PORT/" -c 256 -t 1 -d 1s --settle 1s \
+"$GCANNON" "http://127.0.0.1:$FAST_PORT/" -c 256 -t 1 -d 1s --settle 1s \
     --session-rate 100,100,150 --session-requests 3 --json 2>&1 >"$TMP/run.json" |
     python3 -u -c '
 import sys, time
@@ -348,7 +348,7 @@ fi
 #    gcannon's exit cuts short, aside) ──
 seeded() {   # $1: tag, $2: seed; prints the request counts in accept order
     start_server "seed-$1" || return
-    HOME="$TMP" "$GCANNON" "http://127.0.0.1:$PORT/" -c 256 -t 1 -d 1s --session-rate 300 \
+    "$GCANNON" "http://127.0.0.1:$PORT/" -c 256 -t 1 -d 1s --session-rate 300 \
         --session-requests 1-20 --session-think 1ms:50,3ms:50 --seed "$2" >/dev/null 2>&1
     stop_server
     python3 -c '
@@ -368,7 +368,7 @@ fi
 # ── ctrl-c ──
 interrupt() {   # $1: seconds before SIGINT; then gcannon's arguments
     local after="$1"; shift
-    HOME="$TMP" "$GCANNON" "$@" >"$TMP/intr.out" 2>"$TMP/intr.err" &
+    "$GCANNON" "$@" >"$TMP/intr.out" 2>"$TMP/intr.err" &
     local pid=$!
     sleep "$after"
     kill -INT "$pid"
@@ -431,8 +431,8 @@ else
 fi
 
 # ── nothing changes without --session-rate ──
-out="$(HOME="$TMP" "$GCANNON" "http://127.0.0.1:$FAST_PORT/" -c 8 -t 1 -d 1s 2>&1)"
-json="$(HOME="$TMP" "$GCANNON" "http://127.0.0.1:$FAST_PORT/" -c 8 -t 1 -d 1s --json 2>/dev/null)"
+out="$("$GCANNON" "http://127.0.0.1:$FAST_PORT/" -c 8 -t 1 -d 1s 2>&1)"
+json="$("$GCANNON" "http://127.0.0.1:$FAST_PORT/" -c 8 -t 1 -d 1s --json 2>/dev/null)"
 if grep -qE 'Sessions:|per step|gcannon: step' <<<"$out"; then
     fail "no sessions" "session lines printed without --session-rate"
 elif grep -q '"sessions"' <<<"$json"; then

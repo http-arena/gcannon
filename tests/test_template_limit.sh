@@ -124,7 +124,7 @@ if [[ -z "$port" ]]; then
     failures=$((failures + 1))
 else
     dir="$(make_dir "$MAX_TEMPLATES")"
-    out="$(HOME="$TMP" "$GCANNON" "http://127.0.0.1:$port/" --raw-dir "$dir" \
+    out="$("$GCANNON" "http://127.0.0.1:$port/" --raw-dir "$dir" \
               -c 256 -t 2 -d 2s 2>&1)"
     rc=$?
 

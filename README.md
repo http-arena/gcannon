@@ -50,9 +50,7 @@ gcannon http://localhost:8080 --raw get.raw,post.raw -c 256 -t 4 -d 5s
 | `--seed` | | Seed the placeholders' random values (an unsigned 64-bit integer): with the same seed, a connection sends the same values on every run. With `--session-rate` it also fixes each thread's arrivals and what its sessions draw, for a given `-t` |
 | `--ws` | | WebSocket echo mode |
 | `--ws-msg` | `hello` | WebSocket message payload |
-| `--tui` | | TUI mode: progress bar, live sparkline, colored results |
 | `--json` | | JSON output mode: machine-readable results, no banner or progress |
-| `-b` | 10 | Histogram buckets in TUI mode (adaptive, max 100) |
 | `--recv-buf` | 4096 | Receive buffer size in bytes (min 512). Each worker allocates 4096 buffers of this size. Larger values suit big responses; smaller values save memory. |
 | `--cqe-latency` | | Measure latency at CQE arrival instead of after response parsing |
 | `--per-tpl-latency` | | Per-template latency histograms (with `--raw` and 2 to 64 templates) |
@@ -79,7 +77,6 @@ gcannon http://localhost:8080 --raw get.raw,post.raw -c 256 -t 4 -d 5s
 | `--session-think` | 0 | The time from a response to the session's next request: exponential with this mean (`250ms`), or a weighted mix of such (`10ms:50,2s:50`); 0 is none |
 | `--session-mix` | even | A weight for each template (`80,15,4,1`): a session draws one when it arrives and sends only that |
 | `--version` | | Print the version and exit |
-| `--clear-history` | | Clear saved run history and exit |
 
 ## Dynamic Placeholders
 
@@ -286,7 +283,7 @@ The step table prints as the ramp goes (on stderr with `--json`), and stderr mar
 
 `stopped` is the failing step's reason (`p99`, `errors`, `status`, `silent`, `responses`, `dropped`, `setup` or `sockets`), `ceiling`, or `interrupted` after Ctrl-C. `max_connections` is 0 when no step passed, and the exit code is then 1. `best` is the index in `steps` of the window the results describe, -1 when none passed.
 
-Without `--rate`, the answer is the concurrency at which p99 holds in a closed loop, where every connection always has a request in flight. A stall there delays only the requests already sent, so it weighs less in p99 than it would for an open stream of requests. With `--rate` the steps are such a stream, and the answer is how many connections the server holds at that pace. `--tui` can't be combined with `--ramp-p99`.
+Without `--rate`, the answer is the concurrency at which p99 holds in a closed loop, where every connection always has a request in flight. A stall there delays only the requests already sent, so it weighs less in p99 than it would for an open stream of requests. With `--rate` the steps are such a stream, and the answer is how many connections the server holds at that pace.
 
 ### Idle connections and a timed ramp (`--idle`, `--ramp-up`)
 
@@ -326,7 +323,7 @@ A server holds far more connections than it serves at once, and has to shed the 
 - **Ports.** Past half the ephemeral range (`net.ipv4.ip_local_port_range`, 28K ports on a default Linux), the kernel scans for a free port for each new connection to the same address, which costs a few hundred microseconds each and delays whatever else the thread is doing. Spread a large fleet with `--addr-span` so that no address has more than about 14K connections. `ulimit -n` has to cover `-c`.
 - `--json` adds `idle`, `ramp_up`, `phases` and `timeline`; the interval lines go to stderr.
 
-`--idle` can't be combined with `--ws`, `--tui` or `--ramp-p99`, and `--ramp-up` can't with `--ws`, `--tui` or `--ramp-p99`.
+`--idle` can't be combined with `--ws` or `--ramp-p99`, and `--ramp-up` can't with `--ws` or `--ramp-p99`.
 
 ### Uneven load over the server's CPUs (`--skew`)
 
@@ -356,7 +353,7 @@ Many servers run one event loop per CPU and keep a connection on the loop that a
 - **stderr marks both windows**: `gcannon: even window open`, `gcannon: even window closed`, then `gcannon: skew: ...` once the connections have gone quiet, and `gcannon: skewed window open` and `gcannon: skewed window closed`, so that a wrapper can read the server's own counters, its CPU say, over exactly each window.
 - `--json` adds a `skew` block: the CPUs found and made quiet, the connections made quiet and those not placed, how often the readings agreed, the first window's rate and latency, and `ratio`, the second window's rate over the first's.
 
-`--skew` can't be combined with `--rate` (`--skew-cost` aside, which needs it), `--idle`, `--ramp-p99`, `--ramp-up`, `--ws`, `--tui`, `-r` or `https://`.
+`--skew` can't be combined with `--rate` (`--skew-cost` aside, which needs it), `--idle`, `--ramp-p99`, `--ramp-up`, `--ws`, `-r` or `https://`.
 
 ### Uneven cost over the server's CPUs (`--skew-cost`)
 
@@ -454,7 +451,7 @@ gcannon: 25.0s, step 3: 434 open, 1.06K arrived, 639 done, 759 req/s, p50 254.60
 
 `stopped` is `end` when every step ran, else the failing step's reason (`p99`, `dropped`, `errors`, `status`, `responses` or `silent`), or `interrupted` after Ctrl-C. `max_rate` is the rate of the last step that passed (0 if none) and `best` the index in `steps` of the window the results describe (-1 if none passed). `p99_max_us` is `null` without `--ramp-p99`. `open` is the sessions open as the window closed and `silent` those whose request went unanswered all window; `completed` and `failed` count the sessions that ended in the window, `connect_us` the sessions that connected in it.
 
-`--session-rate` can't be combined with `--rate`, `-r`, `-p` above 1, `--ws`, `--idle`, `--ramp-up`, `--ramp`, `--ramp-step`, `--skew` and its options, `--tui`, `--connect-limit` or `--warmup-max`.
+`--session-rate` can't be combined with `--rate`, `-r`, `-p` above 1, `--ws`, `--idle`, `--ramp-up`, `--ramp`, `--ramp-step`, `--skew` and its options, `--connect-limit` or `--warmup-max`.
 
 ### HTTPS
 
@@ -493,97 +490,6 @@ gcannon — io_uring HTTP load generator
   Status codes: 2xx=4823901, 3xx=0, 4xx=0, 5xx=0
   Reconnects: 0
 ```
-
-### TUI Mode (`--tui`)
-
-Enables a rich terminal interface with live progress and colored results.
-
-**During execution** — progress bar, live throughput sparkline, and real-time stats:
-
-```
-  ████████████████████████████░░░░░░░░░░░░  70%   7s / 10s
-  1.23M req/s  │  8.65M responses  │  456.78MB/s
-  Req/s ▂▅▇█████▇▆▇████▇▆▅▆▇█              peak 1.45M
-```
-
-**Results** — colored tables with latency percentiles, throughput, status codes, and an adaptive latency histogram:
-
-```
-  Glass Cannon ── Results
-  ──────────────────────────────────────────────────────────
-
-  Latency
-
-    ┌──────────┬──────────┬──────────┬──────────┬──────────┐
-    │   Avg    │   p50    │   p90    │   p99    │  p99.9   │
-    ├──────────┼──────────┼──────────┼──────────┼──────────┤
-    │  1.82ms  │  1.70ms  │  2.50ms  │  4.90ms  │  7.10ms  │
-    └──────────┴──────────┴──────────┴──────────┴──────────┘
-
-  Throughput
-
-    ┌──────────────┬──────────────────────────────────────┐
-    │    Req/s     │ 964.78K                              │
-    ├──────────────┼──────────────────────────────────────┤
-    │  Bandwidth   │ 72.36MB/s                            │
-    ├──────────────┼──────────────────────────────────────┤
-    │    Total     │ 4.82M req / 4.82M resp in 5.00s     │
-    └──────────────┴──────────────────────────────────────┘
-
-  Status Codes
-
-    ┌─────────────┬─────────────┬─────────────┬─────────────┐
-    │     2xx     │     3xx     │     4xx     │     5xx     │
-    ├─────────────┼─────────────┼─────────────┼─────────────┤
-    │     4823901 │           0 │           0 │           0 │
-    └─────────────┴─────────────┴─────────────┴─────────────┘
-
-  Latency Distribution
-
-    ≤  1.17ms  ██                                  2.45%
-    ≤  1.34ms  ██████████████                     18.32%
-    ≤  1.51ms  ██████████████████████████████     38.21%
-    ≤  1.68ms  ████████████████████               24.56%
-    ≤  1.85ms  ████████                            9.87%
-    ≤  2.02ms  ████                                4.12%
-    ≤  2.19ms  █                                   1.34%
-    >  2.19ms  ▏                                   1.13%
-```
-
-The histogram adapts to your data — bucket boundaries are computed from the actual latency range, not fixed thresholds. Control granularity with `-b`:
-
-```bash
-gcannon http://localhost:8080/ --tui -b 30   # 30 buckets for more detail
-gcannon http://localhost:8080/ --tui -b 5    # 5 buckets for a compact view
-```
-
-**Run history** — in TUI mode, bar graphs show req/s and avg latency across the last 10 runs (up to 100 stored in `~/.gcannon/history.bin`). The Y-axis adapts to the data range so small differences are visible. Each bar shows its value at the tip:
-
-```
-  Run History (5 runs)
-
-    Req/s
-              │                         3.51M
-      3.52M │                         █████
-            │               3.50M     █████
-      3.49M │     3.48M     █████     █████
-            │     █████     █████     █████
-            │     █████     █████     █████
-      3.46M └────────────────────────────────
-
-    Avg Latency
-            │ 152us
-      154us │ █████
-            │ █████                   148us
-      149us │ █████     147us         █████
-            │ █████     █████         █████
-            │ █████     █████         █████
-      144us └────────────────────────────────
-```
-
-Clear history with `gcannon --clear-history`.
-
-Results are saved after every run (not just TUI mode) so the next `--tui` run always has history.
 
 ### Per-Template Latency
 
@@ -686,7 +592,6 @@ The source, by what it does:
 | `src/worker.c` | the io_uring engine and `worker_loop` |
 | `src/worker_session.c`, `src/worker_skew.c` | the workers' side of `--session-rate` and `--skew` |
 | `src/http.c`, `src/ws.c`, `src/ktls.c` | HTTP/1.1 parsing, WebSocket frames, kernel TLS |
-| `src/tui.c`, `src/history.c` | `--tui`, and the run history it compares with |
 
 ## Building
 

@@ -73,7 +73,7 @@ start_server() {
 # Dotted names reach into objects: rate.ratio, errors.connect.
 run_json() {
     local fields="$1"; shift
-    HOME="$TMP" "$GCANNON" "$@" --json 2>/dev/null | python3 -c '
+    "$GCANNON" "$@" --json 2>/dev/null | python3 -c '
 import json, sys
 fields = sys.argv[1].split(",")
 try:
@@ -116,7 +116,7 @@ fi
 # ── settle: 2 s of load after every connection is up, then a 2 s window ──
 settle_err="$TMP/settle.err"
 t0=$(date +%s.%N)
-IFS=$'\t' read -r ratio el <<<"$(HOME="$TMP" "$GCANNON" "http://127.0.0.1:$ANY_PORT/" -c 200 -t 2 -d 2s \
+IFS=$'\t' read -r ratio el <<<"$("$GCANNON" "http://127.0.0.1:$ANY_PORT/" -c 200 -t 2 -d 2s \
     --rate 2000 --settle 2s --json 2>"$settle_err" | python3 -c '
 import json, sys
 try:
@@ -208,7 +208,7 @@ fi
 check_err() {
     local name="$1" want="$2"; shift 2
     local out rc
-    out="$(HOME="$TMP" "$GCANNON" "$@" 2>&1)"; rc=$?
+    out="$("$GCANNON" "$@" 2>&1)"; rc=$?
     if (( rc != 0 )) && grep -q -- "$want" <<<"$out"; then
         pass "$name" "$(head -1 <<<"$out")"
     else
@@ -226,7 +226,7 @@ check_err "no catch-up ramp-up" "--no-catch-up cannot be combined with --ramp-up
     "http://127.0.0.1:1/" -c 8 -t 2 -d 2s --rate 100 --no-catch-up --ramp 4 --ramp-up 1s
 
 # ── closed loop: no rate lines unless --rate ──
-out="$(HOME="$TMP" "$GCANNON" "http://127.0.0.1:$ANY_PORT/" -c 8 -t 1 -d 1s 2>&1)"
+out="$("$GCANNON" "http://127.0.0.1:$ANY_PORT/" -c 8 -t 1 -d 1s 2>&1)"
 if grep -qE '^  (Rate|Schedule|Active|Addresses):' <<<"$out"; then
     fail "closed loop" "rate lines printed without --rate"
 elif ! grep -q 'Status codes: 2xx=' <<<"$out"; then

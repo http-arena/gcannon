@@ -12,7 +12,6 @@
 
 #include "options.h"
 #include "constants.h"
-#include "history.h"
 #include "ktls.h"
 
 /* A duration in seconds: "30", "30s" or "2m" */
@@ -287,12 +286,8 @@ static int parse_args(options_t *o, const int argc, char **argv)
         } else if (strcmp(argv[i], "--ws-msg") == 0 && i + 1 < argc) {
             o->ws_message = argv[++i];
             o->ws_mode = 1;
-        } else if (strcmp(argv[i], "--tui") == 0) {
-            o->tui_mode = 1;
         } else if (strcmp(argv[i], "--json") == 0) {
             o->json_mode = 1;
-        } else if ((strcmp(argv[i], "--buckets") == 0 || strcmp(argv[i], "-b") == 0) && i + 1 < argc) {
-            o->hist_buckets = atoi(argv[++i]);
         } else if (strcmp(argv[i], "--cqe-latency") == 0) {
             o->cqe_latency = 1;
         } else if (strcmp(argv[i], "--recv-buf") == 0 && i + 1 < argc) {
@@ -395,15 +390,11 @@ static int parse_args(options_t *o, const int argc, char **argv)
         } else if (strcmp(argv[i], "--version") == 0) {
             printf("gcannon %s\n", GCANNON_VERSION);
             return 0;
-        } else if (strcmp(argv[i], "--clear-history") == 0) {
-            history_clear();
-            printf("Run history cleared.\n");
-            return 0;
         } else {
             fprintf(stderr, "Usage: gcannon <url> -c <conns> -t <threads> "
                             "-d <duration> [-p <pipeline>] [-r <req/conn>] "
                             "[-s <status>] [-R|--raw file1,file2,...|--raw-dir <dir>] [--seed <n>] "
-                            "[--ws [--ws-msg <message>]] [--tui] [--json] [-b <buckets>] "
+                            "[--ws [--ws-msg <message>]] [--json] "
                             "[--recv-buf <bytes>] [--cqe-latency] [--rate <req/s> [--no-catch-up]] "
                             "[--addr-span <n>] [--connect-limit <n>] "
                             "[--warmup-max <duration>] [--settle <duration>] "
@@ -429,7 +420,7 @@ static int check_counts(const options_t *o)
     if (!o->url && !o->raw_files && !o->raw_dir) {
         fprintf(stderr, "Usage: gcannon <url> -c <conns> -t <threads> "
                         "-d <duration> [-p <pipeline>] [-r <req/conn>] "
-                        "[-R|--raw file1,file2,...|--raw-dir <dir>] [--tui] [--json]\n");
+                        "[-R|--raw file1,file2,...|--raw-dir <dir>] [--json]\n");
         return -1;
     }
 
@@ -493,7 +484,7 @@ static int check_sessions(options_t *o)
                       : o->ws_mode ? "--ws" : o->idle_set ? "--idle"
                       : o->ramp_up_set ? "--ramp-up" : o->ramp_start_set ? "--ramp"
                       : o->ramp_step_set ? "--ramp-step" : o->skew_pct > 0 ? "--skew"
-                      : o->skew_keep > 0 ? "--skew-keep" : o->tui_mode ? "--tui"
+                      : o->skew_keep > 0 ? "--skew-keep"
                       : o->connect_limit_set ? "--connect-limit"
                       : o->warmup_max_set ? "--warmup-max" : NULL;
     if (other) {
@@ -615,9 +606,9 @@ static int check_timeline(options_t *o)
                     o->num_connections);
             return -1;
         }
-        if (o->ws_mode || o->tui_mode || o->ramp.p99_us) {
+        if (o->ws_mode || o->ramp.p99_us) {
             fprintf(stderr, "Error: --idle cannot be combined with %s\n",
-                    o->ws_mode ? "--ws" : o->tui_mode ? "--tui" : "--ramp-p99");
+                    o->ws_mode ? "--ws" : "--ramp-p99");
             return -1;
         }
         if (o->num_connections - o->num_idle < o->num_threads) {
@@ -643,9 +634,9 @@ static int check_timeline(options_t *o)
         return -1;
     }
     if (o->ramp_up_set) {
-        if (o->ramp.p99_us || o->tui_mode || o->ws_mode) {
+        if (o->ramp.p99_us || o->ws_mode) {
             fprintf(stderr, "Error: --ramp-up cannot be combined with %s\n",
-                    o->ramp.p99_us ? "--ramp-p99" : o->tui_mode ? "--tui" : "--ws");
+                    o->ramp.p99_us ? "--ramp-p99" : "--ws");
             return -1;
         }
         if (o->ramp_up_sec < 1) {
@@ -684,16 +675,12 @@ static int check_timeline(options_t *o)
    connection keeps the pace -c and --rate give it - one request every c/rate - so
    a step of n connections offers n/c of the rate, and the slots are laid out so
    that the connections of any step spread evenly over the interval (worker.c,
-   conn_start_requests). --tui's progress bar counts down one fixed duration. */
+   conn_start_requests). */
 static int check_ramp(options_t *o)
 {
     ramp_plan_t *r = &o->ramp;
     if (!r->p99_us)
         return 0;
-    if (o->tui_mode) {
-        fprintf(stderr, "Error: --ramp-p99 cannot be combined with --tui\n");
-        return -1;
-    }
     if (!o->ramp_start_set)
         r->start = o->num_threads;
     if (r->start < o->num_threads) {
@@ -750,7 +737,7 @@ static int check_skew(options_t *o)
     /* --skew-cost changes what is sent, not whether, so it takes --rate */
     const char *other = o->rate > 0 && !o->skew_cost ? "--rate" : o->idle_set ? "--idle"
                       : o->ramp.p99_us ? "--ramp-p99" : o->ramp_up_set ? "--ramp-up"
-                      : o->ws_mode ? "--ws" : o->tui_mode ? "--tui"
+                      : o->ws_mode ? "--ws"
                       : o->requests_per_conn > 0 ? "-r" : NULL;
     if (other) {
         fprintf(stderr, "Error: %s cannot be combined with %s\n", o->skew_flag, other);

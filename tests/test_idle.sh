@@ -81,7 +81,7 @@ stop_server() {
 
 # Runs gcannon with --json; its exit code is $rc, the JSON in $TMP/run.json.
 run_json() {
-    HOME="$TMP" "$GCANNON" "$@" --json >"$TMP/run.json" 2>"$TMP/run.err"
+    "$GCANNON" "$@" --json >"$TMP/run.json" 2>"$TMP/run.err"
     rc=$?
 }
 
@@ -148,7 +148,7 @@ stop_server ramp >/dev/null
 start_server hold --hold-after 40
 run_json "http://127.0.0.1:$PORT/" -c 100 -t 2 -d 4s --rate 100 --idle 60 --ramp 4 --ramp-up 2s
 check "no answer" 'i["opened"]==60 and i["answered"]<60 and i["closed_by_server"]==0'
-out="$(HOME="$TMP" "$GCANNON" "http://127.0.0.1:$PORT/" -c 100 -t 2 -d 3s --rate 100 --idle 60 --ramp 4 --ramp-up 1s 2>/dev/null)"
+out="$("$GCANNON" "http://127.0.0.1:$PORT/" -c 100 -t 2 -d 3s --rate 100 --idle 60 --ramp 4 --ramp-up 1s 2>/dev/null)"
 if grep -q 'still waiting for their response' <<<"$out"; then pass "waiting line" "$(grep -o '[0-9]* still waiting.*' <<<"$out")"
 else fail "waiting line" "$(grep 'Idle:' <<<"$out")"; fi
 stop_server hold >/dev/null
@@ -168,7 +168,7 @@ stop_server loop >/dev/null
 # ── Ctrl-C in the middle of the ramp ──
 start_server intr --idle-timeout 5
 (
-    HOME="$TMP" "$GCANNON" "http://127.0.0.1:$PORT/" -c 100 -t 2 -d 20s --rate 200 --idle 50 \
+    "$GCANNON" "http://127.0.0.1:$PORT/" -c 100 -t 2 -d 20s --rate 200 --idle 50 \
         --ramp 4 --ramp-up 10s --json >"$TMP/run.json" 2>"$TMP/run.err" &
     pid=$!
     sleep 2.5
@@ -183,7 +183,7 @@ stop_server intr >/dev/null
 check_err() {
     local name="$1" want="$2"; shift 2
     local out rcx
-    out="$(HOME="$TMP" "$GCANNON" "$@" 2>&1)"; rcx=$?
+    out="$("$GCANNON" "$@" 2>&1)"; rcx=$?
     if (( rcx != 0 )) && grep -qF -- "$want" <<<"$out"; then
         pass "$name" "$(head -1 <<<"$out")"
     else
@@ -197,7 +197,6 @@ check_err "idle over 100%"   "takes a number of connections or a percentage"  "$
 check_err "idle of all"      "leaves 0 of -c (100) active"                     "$U" -c 100 -t 2 -d 1s --idle 100
 check_err "idle too many"    "fewer than -t (2)"                                "$U" -c 100 -t 2 -d 1s --idle 99
 check_err "idle with --ws"   "--idle cannot be combined with --ws"            "$U" -c 100 -t 2 -d 1s --idle 50% --ws
-check_err "idle with --tui"  "--idle cannot be combined with --tui"           "$U" -c 100 -t 2 -d 1s --idle 50% --tui
 check_err "idle with p99"    "--idle cannot be combined with --ramp-p99"      "$U" -c 100 -t 2 -d 1s --idle 50% --ramp-p99 5ms
 check_err "ramp-up alone"    "--ramp-up needs --ramp <n>"                     "$U" -c 100 -t 2 -d 5s --ramp-up 2s
 check_err "ramp-up of 0"     "at least 1 second"                              "$U" -c 100 -t 2 -d 5s --ramp-up 0 --ramp 4
@@ -205,14 +204,13 @@ check_err "ramp-up past -d"  "must not be longer than -d (5s)"                "$
 check_err "floor below -t"   "must be at least -t (2)"                        "$U" -c 100 -t 2 -d 5s --ramp-up 2s --ramp 1
 check_err "floor above active" "not be above the 50 active connections"       "$U" -c 100 -t 2 -d 5s --ramp-up 2s --ramp 60 --idle 50
 check_err "ramp-up with p99" "cannot be combined with --ramp-p99"             "$U" -c 100 -t 2 -d 5s --ramp-up 2s --ramp 4 --ramp-p99 5ms
-check_err "ramp-up with tui" "cannot be combined with --tui"                  "$U" -c 100 -t 2 -d 5s --ramp-up 2s --ramp 4 --tui
 check_err "ramp-up with --ws" "cannot be combined with --ws"                  "$U" -c 100 -t 2 -d 5s --ramp-up 2s --ramp 4 --ws
 check_err "ramp-step alone"  "--ramp-step needs --ramp-p99"                   "$U" -c 100 -t 2 -d 5s --ramp-up 2s --ramp 4 --ramp-step x2
 
 # ── nothing changes without them ──
 start_server plain
-out="$(HOME="$TMP" "$GCANNON" "http://127.0.0.1:$PORT/" -c 8 -t 1 -d 1s --rate 100 2>&1)"
-json="$(HOME="$TMP" "$GCANNON" "http://127.0.0.1:$PORT/" -c 8 -t 1 -d 1s --json 2>/dev/null)"
+out="$("$GCANNON" "http://127.0.0.1:$PORT/" -c 8 -t 1 -d 1s --rate 100 2>&1)"
+json="$("$GCANNON" "http://127.0.0.1:$PORT/" -c 8 -t 1 -d 1s --json 2>/dev/null)"
 if grep -qE 'Idle:|Ramp-up|Phases:|  Time ' <<<"$out"; then
     fail "no flags" "idle or ramp-up lines printed without the flags"
 elif grep -qE '"idle"|"timeline"|"ramp_up"' <<<"$json"; then
