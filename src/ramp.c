@@ -24,12 +24,35 @@ const char *ramp_verdict_name(const ramp_verdict_t v)
     return "unknown";
 }
 
+void ramp_verdict_describe(char *buf, const size_t sz, const ramp_verdict_t v,
+                           const uint64_t unexpected, const uint64_t errors,
+                           const uint64_t p99_max_us)
+{
+    char thr[32];
+    switch (v) {
+    case RAMP_RESPONSES:
+        snprintf(buf, sz, "no responses");
+        break;
+    case RAMP_STATUS:
+        snprintf(buf, sz, "%lu response%s with an unexpected status",
+                 unexpected, plural(unexpected));
+        break;
+    case RAMP_ERRORS:
+        snprintf(buf, sz, "%lu error%s", errors, plural(errors));
+        break;
+    case RAMP_P99:
+        format_latency(thr, sizeof(thr), p99_max_us);
+        snprintf(buf, sz, "p99 over %s", thr);
+        break;
+    default:
+        buf[0] = '\0';
+    }
+}
+
 /* Why a step failed, in words */
 static void ramp_describe(char *buf, const size_t sz, const ramp_step_t *st,
                           const uint64_t p99_max_us)
 {
-    char thr[32];
-    format_latency(thr, sizeof(thr), p99_max_us);
     switch (st->verdict) {
     case RAMP_SOCKETS:
         snprintf(buf, sz, "%lu connection%s could not get a socket (ulimit -n?)",
@@ -42,24 +65,11 @@ static void ramp_describe(char *buf, const size_t sz, const ramp_step_t *st,
         snprintf(buf, sz, "the server closed connections %lu time%s",
                  st->dropped, plural(st->dropped));
         break;
-    case RAMP_RESPONSES:
-        snprintf(buf, sz, "no responses");
-        break;
     case RAMP_SILENT:
         snprintf(buf, sz, "%lu connection%s got no response", st->silent, plural(st->silent));
         break;
-    case RAMP_STATUS:
-        snprintf(buf, sz, "%lu response%s with an unexpected status",
-                 st->unexpected, plural(st->unexpected));
-        break;
-    case RAMP_ERRORS:
-        snprintf(buf, sz, "%lu error%s", st->errors, plural(st->errors));
-        break;
-    case RAMP_P99:
-        snprintf(buf, sz, "p99 over %s", thr);
-        break;
     default:
-        buf[0] = '\0';
+        ramp_verdict_describe(buf, sz, st->verdict, st->unexpected, st->errors, p99_max_us);
     }
 }
 

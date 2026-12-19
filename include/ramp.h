@@ -50,6 +50,11 @@ typedef struct ramp_result {
 
 /* The word --json reports for a verdict */
 const char *ramp_verdict_name(ramp_verdict_t v);
+/* Why a window failed, for the verdicts --ramp-p99 and --session-rate
+   describe alike: no responses, unexpected statuses, errors, p99. "" for the
+   others, which each describes in its own words. */
+void ramp_verdict_describe(char *buf, size_t sz, ramp_verdict_t v, uint64_t unexpected,
+                           uint64_t errors, uint64_t p99_max_us);
 
 /* The plan for the banner, the step table (a header, then one line per window
    as it is measured), the outcome after the results, and the JSON block */

@@ -25,33 +25,13 @@ void sess_stats_merge(sess_stats_t *dst, const sess_stats_t *src, const int late
 static void sess_describe(char *buf, const size_t sz, const sess_step_t *st,
                           const uint64_t p99_max_us)
 {
-    char thr[32];
-    format_latency(thr, sizeof(thr), p99_max_us);
-    switch (st->verdict) {
-    case RAMP_DROPPED:
+    if (st->verdict == RAMP_DROPPED)
         snprintf(buf, sz, "%lu session%s found no free slot (-c)", st->dropped, plural(st->dropped));
-        break;
-    case RAMP_RESPONSES:
-        snprintf(buf, sz, "no responses");
-        break;
-    case RAMP_SILENT:
+    else if (st->verdict == RAMP_SILENT)
         snprintf(buf, sz, "%lu session%s got no response all window", st->silent, plural(st->silent));
-        break;
-    case RAMP_STATUS:
-        snprintf(buf, sz, "%lu response%s with an unexpected status",
-                 st->unexpected, plural(st->unexpected));
-        break;
-    case RAMP_ERRORS: {
-        const uint64_t n = st->connect_errors + st->read_errors;
-        snprintf(buf, sz, "%lu error%s", n, plural(n));
-        break;
-    }
-    case RAMP_P99:
-        snprintf(buf, sz, "p99 over %s", thr);
-        break;
-    default:
-        buf[0] = '\0';
-    }
+    else
+        ramp_verdict_describe(buf, sz, st->verdict, st->unexpected,
+                              st->connect_errors + st->read_errors, p99_max_us);
 }
 
 void sess_print_plan(const sess_plan_t *p, const char *requests, const char *think,
