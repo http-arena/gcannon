@@ -14,7 +14,7 @@ set -uo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(dirname "$HERE")"
-GCANNON="$ROOT/gcannon"
+GCANNON="${GCANNON:-$ROOT/gcannon}"
 
 CONNS=4
 THREADS=1

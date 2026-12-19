@@ -13,7 +13,7 @@ set -uo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(dirname "$HERE")"
-GCANNON="$ROOT/gcannon"
+GCANNON="${GCANNON:-$ROOT/gcannon}"
 
 # Never connected to — validation must reject before host resolution.
 DEAD_URL="http://127.0.0.1:1/"

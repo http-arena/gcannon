@@ -22,7 +22,7 @@ set -uo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(dirname "$HERE")"
-GCANNON="$ROOT/gcannon"
+GCANNON="${GCANNON:-$ROOT/gcannon}"
 
 if [[ ! -x "$GCANNON" ]]; then
     echo "error: $GCANNON not built — run 'make' first" >&2
