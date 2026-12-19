@@ -87,8 +87,7 @@ void sess_print_step(FILE *out, const sess_step_t *st, const uint64_t p99_max_us
 {
     char open[32], rps[32], p50[32], p90[32], p99[32], p999[32];
     format_count(open, sizeof(open), st->open);
-    format_count(rps, sizeof(rps),
-                 st->elapsed_sec > 0 ? (uint64_t)(st->responses / st->elapsed_sec) : 0);
+    format_count(rps, sizeof(rps), (uint64_t)per_sec(st->responses, st->elapsed_sec));
     format_latency(p50,  sizeof(p50),  st->p50_us);
     format_latency(p90,  sizeof(p90),  st->p90_us);
     format_latency(p99,  sizeof(p99),  st->p99_us);
@@ -209,8 +208,7 @@ void sess_print_json(const sess_result_t *r)
                i ? "," : "", st->step, st->rate, st->retry ? "true" : "false", st->elapsed_sec,
                st->arrivals, st->dropped, st->completed, st->failed,
                st->open, st->silent,
-               st->requests, st->responses,
-               st->elapsed_sec > 0 ? st->responses / st->elapsed_sec : 0.0,
+               st->requests, st->responses, per_sec(st->responses, st->elapsed_sec),
                st->p50_us, st->p90_us, st->p99_us, st->p999_us, st->samples,
                st->connect_p50_us, st->connect_p99_us, st->connect_samples);
         for (int t = 0; t < st->num_tpl; t++)

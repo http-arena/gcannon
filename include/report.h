@@ -34,3 +34,9 @@ static inline const char *plural(const uint64_t n)
 {
     return n == 1 ? "" : "s";
 }
+
+/* n a second over sec seconds, 0 over none */
+static inline double per_sec(const uint64_t n, const double sec)
+{
+    return sec > 0 ? n / sec : 0;
+}

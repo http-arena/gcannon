@@ -142,8 +142,8 @@ void stats_print_json(const worker_stats_t *s, double elapsed_sec,
 {
     const uint64_t avg_us = s->latency_count
                             ? s->latency_sum_us / s->latency_count : 0;
-    const double rps = elapsed_sec > 0 ? s->responses / elapsed_sec : 0;
-    const double bw = elapsed_sec > 0 ? (double)s->bytes_read / elapsed_sec : 0;
+    const double rps = per_sec(s->responses, elapsed_sec);
+    const double bw = per_sec(s->bytes_read, elapsed_sec);
 
     printf("{\n");
     printf("  \"version\": \"%s\",\n", GCANNON_VERSION);
@@ -242,7 +242,7 @@ void stats_print_json(const worker_stats_t *s, double elapsed_sec,
 void stats_print_rate(const worker_stats_t *s, double elapsed_sec,
                       double target_rate, int num_connections, int no_catch_up)
 {
-    const double rps = elapsed_sec > 0 ? s->responses / elapsed_sec : 0;
+    const double rps = per_sec(s->responses, elapsed_sec);
     char lag[32];
     format_latency(lag, sizeof(lag), s->paced_lag_max_us);
     printf("  Rate:       target %.0f req/s, achieved %.0f (%.2f%%)\n",

@@ -87,8 +87,7 @@ void ramp_print_step(FILE *out, const ramp_step_t *st, const uint64_t p99_max_us
                      const int again)
 {
     char rps[32], p50[32], p90[32], p99[32], p999[32];
-    format_count(rps, sizeof(rps),
-                 st->elapsed_sec > 0 ? (uint64_t)(st->responses / st->elapsed_sec) : 0);
+    format_count(rps, sizeof(rps), (uint64_t)per_sec(st->responses, st->elapsed_sec));
     format_latency(p50,  sizeof(p50),  st->p50_us);
     format_latency(p90,  sizeof(p90),  st->p90_us);
     format_latency(p99,  sizeof(p99),  st->p99_us);
@@ -145,7 +144,6 @@ void ramp_print_json(const ramp_result_t *r)
     printf("    \"steps\": [");
     for (int i = 0; i < r->num_steps; i++) {
         const ramp_step_t *st = &r->steps[i];
-        const double rps = st->elapsed_sec > 0 ? st->responses / st->elapsed_sec : 0;
         printf("%s\n      {\"connections\": %d, \"set_up\": %d, \"active\": %lu, "
                "\"elapsed_sec\": %.3f, \"responses\": %lu, \"rps\": %.2f, "
                "\"latency_us\": {\"p50\": %lu, \"p90\": %lu, \"p99\": %lu, "
@@ -154,7 +152,7 @@ void ramp_print_json(const ramp_result_t *r)
                "\"dropped\": %lu, "
                "\"retry\": %s, \"pass\": %s",
                i ? "," : "", st->connections, st->set_up, st->active,
-               st->elapsed_sec, st->responses, rps,
+               st->elapsed_sec, st->responses, per_sec(st->responses, st->elapsed_sec),
                st->p50_us, st->p90_us, st->p99_us, st->p999_us, st->samples,
                st->errors, st->unexpected, st->silent, st->dead, st->dropped,
                st->retry ? "true" : "false",
