@@ -2,7 +2,11 @@
 
 #include <stdint.h>
 #include <stdio.h>
+#include <time.h>
+
 #include "stats.h"
+
+struct run;
 
 /* --ramp-up/--idle: one line of the table over time */
 typedef struct timeline_row {
@@ -44,3 +48,16 @@ void timeline_print_header(FILE *out, int has_idle);
 void timeline_print_row(FILE *out, const timeline_row_t *row, int has_idle);
 void timeline_print_result(const timeline_t *t);
 void timeline_print_json(const timeline_t *t);
+
+/* Accumulated figures while the connections open, and after it. */
+typedef struct timeline_run {
+    worker_stats_t *cur;       /* one interval */
+    worker_stats_t *ramp;      /* the ramp's intervals, merged */
+    worker_stats_t *hold;      /* ...and those after it */
+    double          ramp_sec, hold_sec;
+} timeline_run_t;
+
+/* The window, a line of the table per interval, and once the workers have
+   stopped, the rest of the last interval and the two stretches */
+void run_timeline(struct run *r, timeline_run_t *run, const struct timespec *opened);
+void timeline_end(struct run *r, timeline_run_t *run);

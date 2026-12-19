@@ -1,8 +1,12 @@
 #include "timeline.h"
 
 #include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
 
 #include "report.h"
+#include "run.h"
 
 static void format_seconds(char *buf, const size_t sz, const uint64_t us)
 {
@@ -165,4 +169,166 @@ void timeline_print_json(const timeline_t *t)
         printf("}");
     }
     printf("\n  ]");
+}
+
+/* The spacing of the table's rows: a round number of seconds, about 30 rows
+   in all, such that a row ends with the ramp */
+static double timeline_interval(const int duration_sec, const int ramp_sec)
+{
+    static const int nice[] = { 1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 1800, 3600 };
+    const int want = (duration_sec + 29) / 30;
+    int pick = nice[sizeof(nice) / sizeof(nice[0]) - 1];
+    for (size_t i = 0; i < sizeof(nice) / sizeof(nice[0]); i++)
+        if (nice[i] >= want) { pick = nice[i]; break; }
+    if (ramp_sec <= 0)
+        return pick;
+    return (double)ramp_sec / ((ramp_sec + pick - 1) / pick);
+}
+
+/* Merge the workers' counters and copies into an interval's line. cur holds
+   the stats of the active connections, zeroed by the caller. */
+static void timeline_collect(thread_ctx_t *ctxs, const int num_threads,
+                             timeline_row_t *row, worker_stats_t *cur)
+{
+    memset(row, 0, sizeof(*row));
+    for (int i = 0; i < num_threads; i++) {
+        const worker_t *w = &ctxs[i].worker;
+        stats_merge(cur, w->snap);
+        row->open_active += w->snap->conns_active;
+        if (w->idle) {
+            row->open_idle += w->idle_snap.open_now;
+            row->opened    += w->idle_snap.opened;
+            row->answered  += w->idle_snap.answered;
+            row->closed    += w->idle_snap.closed;
+            row->failed    += w->idle_snap.failed;
+        }
+    }
+}
+
+static void timeline_fill_row(timeline_row_t *row, const worker_stats_t *cur,
+                              const double t, const double elapsed)
+{
+    row->t       = t;
+    row->elapsed = elapsed;
+    row->rps     = elapsed > 0 ? cur->responses / elapsed : 0;
+    row->p50_us  = stats_percentile(cur, 0.50);
+    row->p99_us  = stats_percentile(cur, 0.99);
+    row->p999_us = stats_percentile(cur, 0.999);
+}
+
+static void phase_fill(timeline_phase_t *ph, const worker_stats_t *s, const double sec)
+{
+    ph->sec     = sec;
+    ph->rps     = sec > 0 ? s->responses / sec : 0;
+    ph->p50_us  = stats_percentile(s, 0.50);
+    ph->p99_us  = stats_percentile(s, 0.99);
+    ph->p999_us = stats_percentile(s, 0.999);
+}
+
+/* Append to the table's rows, whose array grows as needed */
+static void timeline_add(timeline_t *t, const timeline_row_t *row)
+{
+    if (t->num_rows % 64 == 0)
+        t->rows = xrealloc(t->rows, (size_t)(t->num_rows + 64) * sizeof(*t->rows));
+    t->rows[t->num_rows++] = *row;
+}
+
+static void timeline_account(timeline_run_t *run, timeline_t *t, const worker_stats_t *cur,
+                             const double row_t, const double elapsed)
+{
+    if (t->ramp_sec > 0 && row_t <= t->ramp_sec + 1e-6) {
+        stats_merge(run->ramp, cur);
+        run->ramp_sec += elapsed;
+    } else {
+        stats_merge(run->hold, cur);
+        run->hold_sec += elapsed;
+    }
+}
+
+/* --ramp-up and --idle: the measured window, cut into intervals. Each ends
+ * with the workers copying their stats out and zeroing them (the same control
+ * word as --ramp-p99), from which main makes a line of the table: how many
+ * connections are open, what the idle ones have come to, and the active ones'
+ * rate and latency over the interval. Returns when the window ends or Ctrl-C
+ * comes. opened is when the window opened; r's total gathers everything, and
+ * run the stretches' figures for timeline_end. */
+void run_timeline(run_t *r, timeline_run_t *run, const struct timespec *opened)
+{
+    thread_ctx_t *ctxs = r->ctxs;
+    const int num_threads = r->o->num_threads, duration_sec = r->o->duration_sec;
+    FILE *out = r->o->json_mode ? stderr : stdout;
+    timeline_t *t = &r->tl;
+    worker_stats_t *total = &r->total;
+    run->cur  = stats_new(total->num_tpl_latency);
+    run->ramp = stats_new(total->num_tpl_latency);
+    run->hold = stats_new(total->num_tpl_latency);
+    const double iv = timeline_interval(duration_sec, t->ramp_sec);
+    int rows = (int)(duration_sec / iv + 0.5);
+    if (rows < 1) rows = 1;
+
+    timeline_print_header(out, t->num_idle > 0);
+    double prev = 0;
+    for (int k = 1; k <= rows && g_running; k++) {
+        const double at = k == rows ? duration_sec : k * iv;
+        sleep_running((long)(at * 1000.0) - ms_since(opened));
+        if (!g_running) break;
+        ctl_all(ctxs, num_threads, CTL_SNAPSHOT | CTL_RESET);
+        if (!g_running) break;
+
+        timeline_row_t row;
+        stats_clear(run->cur);
+        timeline_collect(ctxs, num_threads, &row, run->cur);
+        const double now_s = ms_since(opened) / 1000.0;
+        timeline_fill_row(&row, run->cur, now_s, now_s - prev);
+        prev = now_s;
+        timeline_add(t, &row);
+        timeline_print_row(out, &row, t->num_idle > 0);
+
+        run->cur->conns_active = 0;   /* a count, not a sum: the end's is what is reported */
+        timeline_account(run, t, run->cur, at, row.elapsed);
+        stats_merge(total, run->cur);
+    }
+}
+
+/* The rest of the timeline's last interval, which Ctrl-C cut short, once the
+   workers have stopped; and its two phases */
+void timeline_end(run_t *r, timeline_run_t *run)
+{
+    const options_t *o = r->o;
+    timeline_t *tl = &r->tl;
+    timeline_row_t row = {0};
+    stats_clear(run->cur);
+    for (int i = 0; i < o->num_threads; i++) {
+        const worker_t *w = &r->ctxs[i].worker;
+        stats_merge(run->cur, &w->stats);
+        row.open_active += w->stats.conns_active;
+        if (w->idle) {
+            row.open_idle += w->idle->c.open_now;
+            row.opened    += w->idle->c.opened;
+            row.answered  += w->idle->c.answered;
+            row.closed    += w->idle->c.closed;
+            row.failed    += w->idle->c.failed;
+        }
+    }
+    const double prev = tl->num_rows ? tl->rows[tl->num_rows - 1].t : 0;
+    if (r->elapsed - prev > 0.2) {
+        timeline_fill_row(&row, run->cur, r->elapsed, r->elapsed - prev);
+        timeline_add(tl, &row);
+        timeline_print_row(o->json_mode ? stderr : stdout, &row, o->num_idle > 0);
+        run->cur->conns_active = 0;
+        timeline_account(run, tl, run->cur, row.t, row.elapsed);
+    }
+    phase_fill(&tl->ramp, run->ramp, run->ramp_sec);
+    phase_fill(&tl->hold, run->hold, run->hold_sec);
+    tl->has_ramp = run->ramp_sec > 0;
+    tl->has_hold = run->hold_sec > 0;
+    tl->merged = xcalloc(1, sizeof(*tl->merged));
+    for (int i = 0; i < o->num_threads; i++)
+        if (r->ctxs[i].worker.idle)
+            idle_stats_merge(tl->merged, r->ctxs[i].worker.idle);
+    const uint64_t accounted = tl->merged->c.opened + tl->merged->c.connect_errors;
+    tl->pending = (uint64_t)o->num_idle > accounted ? (uint64_t)o->num_idle - accounted : 0;
+    stats_free(run->cur);
+    stats_free(run->ramp);
+    stats_free(run->hold);
 }

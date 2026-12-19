@@ -1,7 +1,12 @@
 #pragma once
 
+#include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
+
+#include "stats.h"
+
+struct run;
 
 typedef struct ramp_plan {
     uint64_t p99_us;          /* the threshold; 0 = no ramp */
@@ -78,3 +83,7 @@ void ramp_print_header(FILE *out);
 void ramp_print_step(FILE *out, const ramp_step_t *st, uint64_t p99_max_us, int again);
 void ramp_print_result(const ramp_result_t *r);
 void ramp_print_json(const ramp_result_t *r);
+
+/* --ramp-p99's steps: the stats the results describe, total or alt, or NULL
+   when Ctrl-C came before the first window */
+const worker_stats_t *run_ramp(struct run *r, worker_stats_t *alt);

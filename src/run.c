@@ -193,6 +193,151 @@ void run_join(run_t *r)
         pthread_join(r->ctxs[i].thread, NULL);
 }
 
+/* --ramp-p99 and --session-rate: windows step by step, and the results are
+   one of them. -1 to report them, or else the exit code. */
+int run_steps(run_t *r)
+{
+    /* Each window's merged stats land in total or alt, in turns */
+    worker_stats_t *alt = stats_new(r->total.num_tpl_latency);
+    const worker_stats_t *shown = r->o->sess_on ? run_sessions(r, alt) : run_ramp(r, alt);
+    if (shown && shown != &r->total)
+        stats_copy(&r->total, shown);
+    stats_free(alt);
+    run_join(r);
+    if (!shown) {
+        fprintf(stderr, "Interrupted before the first window was measured; "
+                        "nothing to report\n");
+        return 130;
+    }
+    return -1;
+}
+
+/* The plain run, --skew and the --idle and --ramp-up timeline: a warmup, then
+   one window of -d. -1 to report it, or else the exit code. */
+int run_window(run_t *r)
+{
+    const options_t *o = r->o;
+    thread_ctx_t *ctxs = r->ctxs;
+    const int num_threads = o->num_threads;
+
+    /* Warmup: until every connection is set up (wait_settled) */
+    const int settled = wait_settled(ctxs, num_threads, o->floor_conns, o->warmup_max_sec);
+    if (settled < o->floor_conns && g_running)
+        fprintf(stderr, "Warning: %d of %d connections still not set up after "
+                        "%ds of warmup; measuring anyway\n",
+                o->floor_conns - settled, o->floor_conns, o->warmup_max_sec);
+
+    /* --settle: keep the load running this much longer once every connection
+     * is up, and only then open the window. A fleet of millions takes a
+     * server a while to absorb - accepts still queued, a first garbage
+     * collection after allocating for all of them - and without a settle the
+     * window opens on that backlog and describes the tail of the connect
+     * phase rather than the steady state. Ctrl-C ends it like the warmup. */
+    if (o->settle_sec > 0 && g_running) {
+        if (o->rate > 0)
+            fprintf(stderr, "gcannon: all connections up, settling for %ds\n", o->settle_sec);
+        sleep_running(o->settle_sec * 1000L);
+    }
+
+    /* --skew: the even window, then the readings and the quiet connections;
+       the window below is the skewed one */
+    if (o->skew_on && g_running &&
+        run_skew(r) < 0 &&
+        g_running) {
+        run_join(r);
+        return 1;
+    }
+
+    /* Reset counters after warmup. Each worker zeroes its own stats from its
+     * own thread; memset-ing them here would race with the workers still
+     * incrementing those same counters (a data race / undefined behavior).
+     * The clock starts once every worker has. */
+    ctl_all(ctxs, num_threads, CTL_RESET | (o->timeline_on ? CTL_RAMP : 0));
+
+    if (!g_running) {
+        /* Ctrl-C before the clock started. Nothing was measured, so there is
+         * no result to print (elapsed would be ~0 and the rate absurd) and
+         * none to add to the run history. */
+        run_join(r);
+        fprintf(stderr, "Interrupted during warmup; nothing was measured\n");
+        return 130;   /* 128 + SIGINT, as a shell reports an interrupted command */
+    }
+
+    /* --rate: a line a wrapper can wait on to sample anything else (a
+       server's CPU, say) over exactly the measured window; --skew marks its
+       second window the way it marks its first */
+    if (o->rate > 0)
+        fprintf(stderr, "gcannon: warmup done, measuring for %ds\n", o->duration_sec);
+    if (o->skew_on)
+        fprintf(stderr, "gcannon: skewed window open\n");
+
+    struct timespec start_time;
+    clock_gettime(CLOCK_MONOTONIC, &start_time);
+
+    timeline_run_t timeline = {0};
+    if (o->timeline_on) {
+        run_timeline(r, &timeline, &start_time);
+    } else {
+        /* Wait for duration (with optional TUI progress bar) */
+        uint64_t prev_responses = 0, *rps_history = NULL;
+        if (o->tui_mode) {
+            rps_history = calloc(o->duration_sec > 0 ? o->duration_sec : 1, sizeof(uint64_t));
+            tui_progress_init(o->duration_sec);
+        }
+        int ticks = 0;
+        while (g_running && ticks < o->duration_sec) {
+            nanosleep(&(struct timespec){ .tv_sec = 1, .tv_nsec = 0 }, NULL);
+            ticks++;
+
+            if (o->tui_mode) {
+                uint64_t snap_resp = 0, snap_bytes = 0;
+                for (int i = 0; i < num_threads; i++) {
+                    snap_resp  += ctxs[i].worker.stats.responses;
+                    snap_bytes += ctxs[i].worker.stats.bytes_read;
+                }
+                rps_history[ticks - 1] = snap_resp - prev_responses;
+                tui_progress_update(ticks, o->duration_sec,
+                                    snap_resp, snap_bytes, prev_responses,
+                                    rps_history, ticks);
+                prev_responses = snap_resp;
+            }
+        }
+        free(rps_history);
+    }
+    /* --rate: the window is over but every connection is still open; what a
+       wrapper samples now excludes the teardown (a million closes) below */
+    if (o->rate > 0)
+        fprintf(stderr, "gcannon: measurement done\n");
+    if (o->skew_on && g_running)
+        fprintf(stderr, "gcannon: skewed window closed\n");
+    run_join(r);
+
+    /* The window ends when the last worker stopped counting, not at the join:
+       each worker closes its own connections before it returns, and that
+       teardown is no part of the measurement */
+    struct timespec end_time = ctxs[0].worker.stopped_at;
+    for (int i = 1; i < num_threads; i++) {
+        const struct timespec *t = &ctxs[i].worker.stopped_at;
+        if (t->tv_sec > end_time.tv_sec ||
+            (t->tv_sec == end_time.tv_sec && t->tv_nsec > end_time.tv_nsec))
+            end_time = *t;
+    }
+    if (end_time.tv_sec < start_time.tv_sec ||
+        (end_time.tv_sec == start_time.tv_sec && end_time.tv_nsec < start_time.tv_nsec))
+        clock_gettime(CLOCK_MONOTONIC, &end_time);
+    r->elapsed = (end_time.tv_sec - start_time.tv_sec)
+               + (end_time.tv_nsec - start_time.tv_nsec) / 1e9;
+
+    if (o->timeline_on)
+        timeline_end(r, &timeline);
+
+    for (int i = 0; i < num_threads; i++)
+        stats_merge(&r->total, &ctxs[i].worker.stats);
+    if (o->skew_on)
+        skew_end(r);
+    return -1;
+}
+
 int run_report(run_t *r)
 {
     const options_t *o = r->o;
@@ -370,19 +515,4 @@ void *xrealloc(void *p, const size_t size)
         exit(1);
     }
     return q;
-}
-
-/* In WebSocket mode every frame counts as a 2xx. */
-uint64_t unexpected_responses(const worker_stats_t *s, const int expected_status)
-{
-    uint64_t expected = 0;
-    if (expected_status >= 200 && expected_status < 300)      expected = s->status_2xx;
-    else if (expected_status >= 300 && expected_status < 400) expected = s->status_3xx;
-    else if (expected_status >= 400 && expected_status < 500) expected = s->status_4xx;
-    else if (expected_status >= 500 && expected_status < 600) expected = s->status_5xx;
-
-    /* Saturating: expected is a separate counter, so any accounting bug that
-       pushes it above `responses` would otherwise wrap this to ~2^64 and
-       print a nonsense warning instead of a small, believable one. */
-    return s->responses > expected ? s->responses - expected : 0;
 }

@@ -6,6 +6,8 @@
 #include "ramp.h"
 #include "stats.h"
 
+struct run;
+
 /* --session-rate: what sessions are drawn from. Each list is picked from by
    weight; cum is the share of the list's weight up to and including the
    entry. */
@@ -117,3 +119,7 @@ void sess_print_step(FILE *out, const sess_step_t *st, uint64_t p99_max_us, int 
 void sess_print_row(FILE *out, const sess_row_t *row);
 void sess_print_result(const sess_result_t *r);
 void sess_print_json(const sess_result_t *r);
+
+/* --session-rate's steps: the stats the results describe, total or alt, or
+   NULL when Ctrl-C came before the first window */
+const worker_stats_t *run_sessions(struct run *r, worker_stats_t *alt);

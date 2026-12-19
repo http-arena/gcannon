@@ -52,6 +52,12 @@ void run_start(run_t *r, const options_t *o, request_tpl_t *templates, int num_t
 /* Stop the workers and wait for them; what they hold stays to be read */
 void run_join(run_t *r);
 
+/* The modes: --ramp-p99's and --session-rate's steps, or one window (the
+   plain run, --skew and the timeline). -1 to report the run, or else the exit
+   code. */
+int  run_steps(run_t *r);
+int  run_window(run_t *r);
+
 /* Save the run to the history and print its results. Returns the exit code. */
 int  run_report(run_t *r);
 
@@ -77,6 +83,3 @@ int  thread_share(int n, int num_threads, int i);
 /* calloc and realloc, which end the run when memory runs out */
 void *xcalloc(size_t n, size_t size);
 void *xrealloc(void *p, size_t size);
-
-/* Responses outside the expected status class (-s) */
-uint64_t unexpected_responses(const worker_stats_t *s, int expected_status);

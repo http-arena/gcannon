@@ -1,5 +1,7 @@
 #include "stats.h"
 
+#include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 void hist_record(latency_hist_t *h, uint64_t latency_us)
@@ -196,4 +198,39 @@ void idle_stats_merge(idle_stats_t *dst, const idle_stats_t *src)
         dst->age_hist[i] += src->age_hist[i];
     dst->age_overflow += src->age_overflow;
     hist_merge(&dst->first, &src->first);
+}
+
+worker_stats_t *stats_new(const int num_templates)
+{
+    worker_stats_t *s = calloc(1, sizeof(*s));
+    if (s && num_templates > 1) {
+        s->tpl_latency = calloc(num_templates, sizeof(latency_hist_t));
+        s->num_tpl_latency = num_templates;
+    }
+    if (!s || (num_templates > 1 && !s->tpl_latency)) {
+        fprintf(stderr, "Error: out of memory\n");
+        exit(1);
+    }
+    return s;
+}
+
+void stats_free(worker_stats_t *s)
+{
+    if (s)
+        free(s->tpl_latency);
+    free(s);
+}
+
+uint64_t unexpected_responses(const worker_stats_t *s, const int expected_status)
+{
+    uint64_t expected = 0;
+    if (expected_status >= 200 && expected_status < 300)      expected = s->status_2xx;
+    else if (expected_status >= 300 && expected_status < 400) expected = s->status_3xx;
+    else if (expected_status >= 400 && expected_status < 500) expected = s->status_4xx;
+    else if (expected_status >= 500 && expected_status < 600) expected = s->status_5xx;
+
+    /* Saturating: expected is a separate counter, so any accounting bug that
+       pushes it above `responses` would otherwise wrap this to ~2^64 and
+       print a nonsense warning instead of a small, believable one. */
+    return s->responses > expected ? s->responses - expected : 0;
 }

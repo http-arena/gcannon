@@ -113,3 +113,12 @@ uint64_t stats_percentile(const worker_stats_t *s, double pct);
 void idle_age_record(idle_stats_t *s, uint64_t age_us);
 uint64_t idle_age_percentile(const idle_stats_t *s, double pct);
 void idle_stats_merge(idle_stats_t *dst, const idle_stats_t *src);
+
+/* A zeroed worker_stats_t, with per-template histograms if there are several;
+   out of memory ends the run */
+worker_stats_t *stats_new(int num_templates);
+void stats_free(worker_stats_t *s);
+
+/* Responses outside the expected status class (-s). In WebSocket mode every
+   frame counts as a 2xx. */
+uint64_t unexpected_responses(const worker_stats_t *s, int expected_status);

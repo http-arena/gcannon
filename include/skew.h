@@ -5,6 +5,8 @@
 #define SKEW_LOOKS 16      /* readings of the CPU that answers each connection */
 #define SKEW_CPUS  4096    /* CPU numbers a reading can name */
 
+struct run;
+
 /* --skew-cost: one request's figures over one window */
 typedef struct skew_tpl {
     uint64_t responses;
@@ -47,3 +49,9 @@ void skew_print_plan(double share_pct, int keep, int active, int cost, int settl
                      const char *server_cpus);
 void skew_print_result(const skew_result_t *r);
 void skew_print_json(const skew_result_t *r);
+
+/* Before the skewed window: the even one, the readings and the quiet
+   connections. 0, or -1 when the run can't go on. */
+int  run_skew(struct run *r);
+/* After it, once the workers have stopped and total holds the window */
+void skew_end(struct run *r);
