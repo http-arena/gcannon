@@ -155,7 +155,6 @@ typedef struct worker {
     struct ssl_ctx_st        *ssl_ctx;           /* handshake config (kTLS only) */
     const char               *tls_sni;           /* server name, NULL for an IP */
     int                       cqe_latency;       /* 1 = timestamp at CQE arrival, 0 = after parse */
-    int                       per_tpl_latency;   /* 1 = per-template latency histograms */
     worker_stats_t            stats;
     volatile int             *running;
     _Atomic int               ctl;               /* CTL_* bits main asked for, cleared

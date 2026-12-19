@@ -695,7 +695,6 @@ void worker_init(worker_t *w, const int id,
     w->ws_mode           = ws_mode;
     w->recv_buf_size     = recv_buf_size;
     w->cqe_latency       = cqe_latency;
-    w->per_tpl_latency   = per_tpl_latency;
     w->ktls              = tls;
     w->tls_sni           = tls_sni;
     w->running           = running;
