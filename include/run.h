@@ -28,7 +28,6 @@ typedef struct run {
     thread_ctx_t    *ctxs;
     char            *ws_upgrade;    /* --ws: the upgrade request and the frames, */
     uint8_t         *ws_frames;     /* which every worker sends */
-    uint64_t         epoch_ns;      /* --rate: the clock every schedule is laid on */
     worker_stats_t   total;         /* the window the results describe, or with
                                        --ramp-p99 one step's... */
     double           elapsed;

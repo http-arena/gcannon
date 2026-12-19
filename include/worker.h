@@ -62,7 +62,6 @@ typedef struct worker {
     int                       ws_upgrade_len;
     uint8_t                  *ws_frame_buf;      /* pipeline_depth copies of the frame, shared */
     int                       ws_frame_len;      /* single frame length */
-    int                       ws_pipeline_len;   /* total buffer length */
     int                       recv_buf_size;     /* per-buffer size in bytes */
     int                       ktls;              /* 1 = https: TLS handshake, then
                                                     kernel TLS; receive with recvmsg

@@ -127,7 +127,7 @@ void run_start(run_t *r, const options_t *o, request_tpl_t *templates, const int
 
     struct timespec epoch_ts;
     clock_gettime(CLOCK_MONOTONIC, &epoch_ts);
-    r->epoch_ns = (uint64_t)epoch_ts.tv_sec * 1000000000ULL + (uint64_t)epoch_ts.tv_nsec;
+    const uint64_t epoch_ns = (uint64_t)epoch_ts.tv_sec * 1000000000ULL + (uint64_t)epoch_ts.tv_nsec;
 
     /* --ws: the upgrade request, and -p copies of the frame, which every worker
        sends. A frame is at most 14 bytes longer than its message. */
@@ -156,11 +156,10 @@ void run_start(run_t *r, const options_t *o, request_tpl_t *templates, const int
             .requests_per_conn = o->requests_per_conn, .expected_status = o->expected_status,
             .ws_mode = o->ws_mode, .ws_upgrade_buf = r->ws_upgrade, .ws_upgrade_len = upgrade_len,
             .ws_frame_buf = r->ws_frames, .ws_frame_len = frame_len,
-            .ws_pipeline_len = frame_len * o->pipeline_depth,
             .recv_buf_size = o->recv_buf_size, .cqe_latency = o->cqe_latency,
             .stats.num_tpl_latency = o->per_tpl_latency && num_templates > 1 ? num_templates : 0,
             .ktls = o->tls, .tls_sni = o->tls_sni,
-            .interval_ns = o->interval_ns, .epoch_ns = r->epoch_ns,
+            .interval_ns = o->interval_ns, .epoch_ns = epoch_ns,
             .total_conns = o->num_connections, .connect_limit = o->connect_limit,
             .conn_target = o->ramp.p99_us ? thread_share(o->ramp.start, num_threads, i) : conns,
             .ramp_p99_us = o->ramp.p99_us,
