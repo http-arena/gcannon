@@ -431,22 +431,27 @@ gcannon https://localhost:8443/ws --ws -c 256 -t 8 -d 5s
 
 ### Default
 
+`gcannon http://localhost:8080/json -c 512 -t 1 -p 16 -d 5s`, against a one-thread server, each on a core of its own:
+
 ```
-gcannon — io_uring HTTP load generator
+gcannon v0.17.0
   Target:    localhost:8080/json
-  Threads:   8
-  Conns:     512 (64/thread)
+  Threads:   1
+  Conns:     512 (512/thread)
   Pipeline:  16
+  Req/conn:  unlimited (keep-alive)
+  Expected:  200
   Duration:  5s
 
-  Thread Stats   Avg      p50      p90      p99    p99.9
-    Latency   1.82ms   1.70ms   2.50ms   4.90ms   7.10ms
 
-  4823901 requests in 5.00s, 4823901 responses
-  Throughput: 964.78K req/s
-  Bandwidth:  72.36MB/s
-  Status codes: 2xx=4823901, 3xx=0, 4xx=0, 5xx=0
-  Reconnects: 0
+  Thread Stats   Avg      p50      p90      p99    p99.9
+    Latency   2.10ms   2.10ms   2.13ms   2.21ms   2.49ms
+
+  19515216 requests in 5.00s, 19515216 responses
+  Throughput: 3.90M req/s
+  Bandwidth:  573.19MB/s
+  Status codes: 2xx=19515216, 3xx=0, 4xx=0, 5xx=0
+  Latency samples: 19515216 / 19515216 responses (100.0%)
 ```
 
 ### Per-Template Latency
@@ -539,8 +544,8 @@ The source, by what it does:
 |---|---|
 | `src/main.c` | `main()`: parse, check, set up, run the mode, report |
 | `src/options.c` | every setting in one struct; parsing, usage, the refusals |
-| `src/templates.c` | `--raw` and `--raw-dir` files, placeholders, pipelines |
-| `src/run.c` | the threads, signals, warmup and waits, the plain window, the report |
+| `src/templates.c` | the URL's GET, `--raw` and `--raw-dir` files, placeholders, pipelines |
+| `src/run.c` | the banner, the threads, signals, warmup and waits, the plain window (`--skew`'s too), the frame `--ramp-p99`'s and `--session-rate`'s steps run in, the report |
 | `src/ramp.c`, `src/sessions.c`, `src/skew.c` | each mode's runner and output: `--ramp-p99`, `--session-rate`, `--skew` |
 | `src/report.c` | the results' text and JSON |
 | `src/stats.c` | histograms, percentiles, merging |
