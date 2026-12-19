@@ -113,11 +113,3 @@ uint64_t stats_percentile(const worker_stats_t *s, double pct);
 void idle_age_record(idle_stats_t *s, uint64_t age_us);
 uint64_t idle_age_percentile(const idle_stats_t *s, double pct);
 void idle_stats_merge(idle_stats_t *dst, const idle_stats_t *src);
-
-/* Until main.c and worker.h include the headers of the output and of each
-   mode, they find them here */
-#include "report.h"
-#include "ramp.h"
-#include "sessions.h"
-#include "skew.h"
-#include "timeline.h"

@@ -2,6 +2,9 @@
 
 #include <stdint.h>
 
+#define SKEW_LOOKS 16      /* readings of the CPU that answers each connection */
+#define SKEW_CPUS  4096    /* CPU numbers a reading can name */
+
 /* --skew-cost: one request's figures over one window */
 typedef struct skew_tpl {
     uint64_t responses;

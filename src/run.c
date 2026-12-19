@@ -10,6 +10,7 @@
 #include "run.h"
 #include "constants.h"
 #include "history.h"
+#include "report.h"
 #include "templates.h"
 #include "tui.h"
 

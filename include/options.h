@@ -3,25 +3,9 @@
 #include <netinet/in.h>
 #include <stdint.h>
 
-#include "stats.h"
-
-#define SKEW_LOOKS 16      /* --skew: readings of the CPU that answers each connection */
-#define SKEW_CPUS  4096    /* CPU numbers a reading can name */
-
-typedef struct ramp_plan {
-    uint64_t p99_us;          /* the threshold; 0 = no ramp */
-    int      start;           /* the first step's connections */
-    double   factor;          /* x<factor> multiplies each step's connections... */
-    int      increment;       /* ...or +<n> adds to them (factor is then 0) */
-    int      ceiling;         /* -c, the last step */
-    int      window_sec;      /* -d, each step's window */
-    int      settle_sec;      /* --settle, before each step's window */
-    int      warmup_max_sec;  /* --warmup-max, for each step's new connections */
-    int      expected_status; /* -s */
-    int      reconnect_quota; /* -r: reconnects are gcannon's own, not drops */
-    int      tries;           /* --ramp-tries: the windows a failing step may take,
-                                 and the last step, at -c, always takes */
-} ramp_plan_t;
+#include "ramp.h"
+#include "sessions.h"
+#include "skew.h"
 
 /* Every setting of the command line once it has been checked, and what the
    checks work out from them */

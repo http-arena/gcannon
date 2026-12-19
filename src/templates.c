@@ -10,6 +10,7 @@
 #include "templates.h"
 #include "constants.h"
 #include "http.h"
+#include "options.h"
 
 static int count_digits(uint64_t n)
 {

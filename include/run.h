@@ -4,6 +4,10 @@
 #include <time.h>
 
 #include "options.h"
+#include "ramp.h"
+#include "sessions.h"
+#include "skew.h"
+#include "timeline.h"
 #include "worker.h"
 
 /* Cleared by Ctrl-C, and as a run ends: every loop of the run, the workers'
