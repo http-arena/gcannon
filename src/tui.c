@@ -6,8 +6,6 @@
 
 #include "report.h"
 
-/* ── ANSI escape codes ────────────────────────────────────────── */
-
 #define RST     "\033[0m"
 #define BOLD    "\033[1m"
 #define DIM     "\033[2m"
@@ -16,8 +14,6 @@
 #define YELLOW  "\033[33m"
 #define RED     "\033[31m"
 #define GRAY    "\033[90m"
-
-/* ── Box-drawing characters (UTF-8) ──────────────────────────── */
 
 #define BOX_H   "\xe2\x94\x80"  /* ─ */
 #define BOX_V   "\xe2\x94\x82"  /* │ */
@@ -40,19 +36,19 @@
 #define H14     H10 BOX_H BOX_H BOX_H BOX_H
 #define H38     H10 H10 H10 BOX_H BOX_H BOX_H BOX_H BOX_H BOX_H BOX_H BOX_H
 
-/* ── Latency table (5 x 10) ─────────────────────────────────── */
+/* The latency table: 5 columns of 10 */
 
 #define LTOP    "    " GRAY BOX_TL H10 BOX_TT H10 BOX_TT H10 BOX_TT H10 BOX_TT H10 BOX_TR RST "\n"
 #define LMID    "    " GRAY BOX_LT H10 BOX_X  H10 BOX_X  H10 BOX_X  H10 BOX_X  H10 BOX_RT RST "\n"
 #define LBOT    "    " GRAY BOX_BL H10 BOX_BT H10 BOX_BT H10 BOX_BT H10 BOX_BT H10 BOX_BR RST "\n"
 
-/* ── Throughput table (14 + 38 = 52) ─────────────────────────── */
+/* The throughput table: 14 + 38 = 52 wide */
 
 #define TTOP    "    " GRAY BOX_TL H14 BOX_TT H38 BOX_TR RST "\n"
 #define TMID    "    " GRAY BOX_LT H14 BOX_X  H38 BOX_RT RST "\n"
 #define TBOT    "    " GRAY BOX_BL H14 BOX_BT H38 BOX_BR RST "\n"
 
-/* ── Status codes table (4 x 13 = 52) ───────────────────────── */
+/* The status codes table: 4 columns of 13 = 52 */
 
 #define STOP    "    " GRAY BOX_TL H13 BOX_TT H13 BOX_TT H13 BOX_TT H13 BOX_TR RST "\n"
 #define SMID    "    " GRAY BOX_LT H13 BOX_X  H13 BOX_X  H13 BOX_X  H13 BOX_RT RST "\n"
@@ -77,8 +73,6 @@ static const char *spark[] = {
     "\xe2\x96\x81", "\xe2\x96\x82", "\xe2\x96\x83", "\xe2\x96\x84",
     "\xe2\x96\x85", "\xe2\x96\x86", "\xe2\x96\x87", "\xe2\x96\x88",
 };
-
-/* ── progress bar ─────────────────────────────────────────────── */
 
 void tui_progress_init(int duration_sec)
 {
@@ -166,8 +160,6 @@ void tui_progress_update(int elapsed, int duration,
     printf("\033[2K\n");
     fflush(stdout);
 }
-
-/* ── latency histogram ────────────────────────────────────────── */
 
 static uint64_t count_tier1(const worker_stats_t *s, int lo, int hi)
 {
@@ -285,8 +277,6 @@ static void print_histogram(const worker_stats_t *s, int num_buckets)
     }
 }
 
-/* ── run history bar graphs ── */
-
 #define HIST_GRAPH_HEIGHT 10
 #define HIST_BAR_W        7     /* block chars per bar */
 #define HIST_COL_W        8     /* bar + 1 gap */
@@ -374,7 +364,6 @@ static void print_history_sparkline(const run_record_t *prev, int num_prev,
     printf("\n");
     printf("  " BOLD "Run History" RST GRAY " (%d runs)" RST "\n", total);
 
-    /* ── Req/s ── */
     {
         double vals[HIST_MAX_VIS];
         char labels[HIST_MAX_VIS][16];
@@ -401,7 +390,6 @@ static void print_history_sparkline(const run_record_t *prev, int num_prev,
         render_graph("Req/s", vals, labels, n, CYAN, top, mid, bot, lo, range);
     }
 
-    /* ── Avg Latency ── */
     {
         double vals[HIST_MAX_VIS];
         char labels[HIST_MAX_VIS][16];
@@ -429,8 +417,6 @@ static void print_history_sparkline(const run_record_t *prev, int num_prev,
     }
 }
 
-/* ── results display ──────────────────────────────────────────── */
-
 void tui_print_results(const worker_stats_t *s, double elapsed_sec,
                        int num_templates, int expected_status, int hist_buckets,
                        const run_record_t *prev_runs, int num_prev_runs,
@@ -452,12 +438,10 @@ void tui_print_results(const worker_stats_t *s, double elapsed_sec,
     format_count(req,  sizeof(req),  s->requests);
     format_count(resp, sizeof(resp), s->responses);
 
-    /* ── title ── */
     printf("\n");
     printf("  " BOLD "Glass Cannon" RST GRAY " " BOX_H BOX_H " " RST BOLD "Results" RST "\n");
     printf("  " GRAY SEPARATOR RST "\n");
 
-    /* ── latency table ── */
     printf("\n");
     printf("  " BOLD "Latency" RST "\n");
     printf("\n");
@@ -478,7 +462,6 @@ void tui_print_results(const worker_stats_t *s, double elapsed_sec,
            avg, p50, p90, p99, p999);
     printf(LBOT);
 
-    /* ── throughput table ── */
     printf("\n");
     printf("  " BOLD "Throughput" RST "\n");
     printf("\n");
@@ -494,7 +477,6 @@ void tui_print_results(const worker_stats_t *s, double elapsed_sec,
     printf("    " GRAY BOX_V RST BOLD "    Total     " RST GRAY BOX_V RST " %-36s " GRAY BOX_V RST "\n", dur);
     printf(TBOT);
 
-    /* ── status codes table ── */
     printf("\n");
     if (ws_mode) {
         printf("  " BOLD "WebSocket" RST "\n");
@@ -529,17 +511,14 @@ void tui_print_results(const worker_stats_t *s, double elapsed_sec,
         printf(SBOT);
     }
 
-    /* ── latency histogram ── */
     printf("\n");
     printf("  " BOLD "Latency Distribution" RST "\n");
     printf("\n");
     print_histogram(s, hist_buckets);
 
-    /* ── run history sparkline ── */
     if (num_prev_runs > 0 && current_run)
         print_history_sparkline(prev_runs, num_prev_runs, current_run);
 
-    /* ── extra info ── */
     printf("\n");
     printf("  " GRAY "Latency samples: %lu / %lu (%.1f%%)" RST "\n",
            s->latency_count, s->responses,
@@ -552,7 +531,7 @@ void tui_print_results(const worker_stats_t *s, double elapsed_sec,
         printf("  " RED "Errors: connect %lu, read %lu, timeout %lu" RST "\n",
                s->connect_errors, s->read_errors, s->timeouts);
 
-    /* ── per-template (up to MAX_TRACKED_TEMPLATES) ── */
+    /* Per template, up to MAX_TRACKED_TEMPLATES of them */
     if (num_templates > 1 && num_templates <= MAX_TRACKED_TEMPLATES) {
         printf("  " GRAY "Per-template: ");
         for (int i = 0; i < num_templates; i++) {
@@ -568,7 +547,6 @@ void tui_print_results(const worker_stats_t *s, double elapsed_sec,
         printf(RST "\n");
     }
 
-    /* ── per-template latency ── */
     if (s->tpl_latency && num_templates > 1) {
         printf("\n");
         printf("  " BOLD "Per-Template Latency" RST "\n");
