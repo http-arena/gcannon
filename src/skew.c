@@ -261,10 +261,8 @@ int run_skew(run_t *r)
     }
     const uint64_t answered = even->responses;
     stats_free(even);
-    if (!answered) {
-        fprintf(stderr, "Error: --skew: no responses in the even window\n");
-        return -1;
-    }
+    if (!answered)
+        return refuse("--skew: no responses in the even window");
 
     /* The readings. A connection is answered every conns/rps seconds; two of
        those apart, it has had a response since the last, kept within 20 ms
@@ -297,6 +295,7 @@ int run_skew(run_t *r)
     uint8_t *server = xcalloc(SKEW_CPUS, 1), *keep = xcalloc(SKEW_CPUS, 1),
             *core_kept = xcalloc(SKEW_CPUS, 1);
     int16_t *place = xcalloc(conns, sizeof(*place));
+    int *quota = NULL, rc = -1;
     uint64_t hits_sum = 0, valid_sum = 0;
     for (int t = 0, j = 0; t < num_threads; t++) {
         const worker_t *w = &ctxs[t].worker;
@@ -325,9 +324,8 @@ int run_skew(run_t *r)
             res->cpus++;
         }
     if (!res->cpus) {
-        fprintf(stderr, "Error: --skew: no reading placed a connection on a CPU\n");
-        free(count); free(sizes); free(server); free(keep); free(core_kept); free(place);
-        return -1;
+        refuse("--skew: no reading placed a connection on a CPU");
+        goto out;
     }
 
     /* Those that keep their load: the ones holding the most connections, one
@@ -360,7 +358,7 @@ int run_skew(run_t *r)
 
     /* --skew-active: each CPU kept takes its even share of the busy ones, as
        far as it holds them, and those with more make up what others lack */
-    int *quota = xcalloc(SKEW_CPUS, sizeof(int));
+    quota = xcalloc(SKEW_CPUS, sizeof(int));
     if (o->skew_active > 0) {
         int left = o->skew_active;
         for (int k = 0; k < kept; k++) {
@@ -380,14 +378,12 @@ int run_skew(run_t *r)
             for (int k = 0; k < kept; k++)
                 held += count[kept_cpu[k]];
             if (kept == 1)
-                fprintf(stderr, "Error: --skew-active: the CPU that keeps its load holds %d "
-                                "connections, fewer than %d\n", held, o->skew_active);
+                refuse("--skew-active: the CPU that keeps its load holds %d "
+                       "connections, fewer than %d", held, o->skew_active);
             else
-                fprintf(stderr, "Error: --skew-active: the %d CPUs that keep their load hold %d "
-                                "connections, fewer than %d\n", kept, held, o->skew_active);
-            free(count); free(sizes); free(server); free(keep); free(core_kept); free(place);
-            free(quota);
-            return -1;
+                refuse("--skew-active: the %d CPUs that keep their load hold %d "
+                       "connections, fewer than %d", kept, held, o->skew_active);
+            goto out;
         }
     }
 
@@ -423,7 +419,7 @@ int run_skew(run_t *r)
         w->quiet[i] = !busy;
         res->conns_unplaced += !placed;
     }
-    free(ord_t); free(ord_i); free(offset); free(quota);
+    free(ord_t); free(ord_i); free(offset);
     ctl_all(ctxs, num_threads, o->skew_cost ? CTL_SWITCH | CTL_PACE : CTL_QUIET);
     /* A worker unmarks the ones it couldn't park (reopening just then) */
     for (int t = 0; t < num_threads; t++) {
@@ -431,8 +427,12 @@ int run_skew(run_t *r)
         for (int i = 0; i < w->num_conns; i++)
             res->conns_quiet += w->quiet[i];
     }
+    rc = 0;
+out:
     free(count); free(sizes); free(server); free(keep); free(core_kept); free(place);
-    if (!g_running) return -1;
+    free(quota);
+    if (rc < 0 || !g_running)
+        return -1;
 
     if (o->skew_cost) {
         /* Nothing went quiet: the ones left unmarked took the second request */

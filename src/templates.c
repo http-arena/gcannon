@@ -52,10 +52,8 @@ static int scan_placeholders(char **buf, int *len, placeholder_t **out, int *num
         if (at < 0) break;
 
         if (n == MAX_PLACEHOLDERS) {
-            fprintf(stderr, "Error: '%s' has more than %d placeholders\n",
-                    path, MAX_PLACEHOLDERS);
             free(phs);
-            return -1;
+            return refuse("'%s' has more than %d placeholders", path, MAX_PLACEHOLDERS);
         }
         if (n % 8 == 0)
             phs = xrealloc(phs, (size_t)(n + 8) * sizeof(*phs));
@@ -66,9 +64,8 @@ static int scan_placeholders(char **buf, int *len, placeholder_t **out, int *num
         const char *p = *buf + at;
         const char *end = memchr(p, '}', *len - at);
         if (!end) {
-            fprintf(stderr, "Error: unclosed placeholder in '%s'\n", path);
             free(phs);
-            return -1;
+            return refuse("unclosed placeholder in '%s'", path);
         }
         const int ph_len = (int)(end - p) + 1; /* includes { and } */
 
@@ -82,9 +79,8 @@ static int scan_placeholders(char **buf, int *len, placeholder_t **out, int *num
             ph->type = SUB_RAND;
             uint64_t mn = 0, mx = 0;
             if (sscanf(tmp, "{RAND:%lu:%lu}", &mn, &mx) != 2 || mx < mn) {
-                fprintf(stderr, "Error: bad {RAND:min:max} syntax in '%s': %s\n", path, tmp);
                 free(phs);
-                return -1;
+                return refuse("bad {RAND:min:max} syntax in '%s': %s", path, tmp);
             }
             ph->min = mn;
             ph->max = mx;
@@ -93,9 +89,8 @@ static int scan_placeholders(char **buf, int *len, placeholder_t **out, int *num
             ph->type = SUB_SEQ;
             uint64_t start = 0;
             if (sscanf(tmp, "{SEQ:%lu}", &start) != 1) {
-                fprintf(stderr, "Error: bad {SEQ:start} syntax in '%s': %s\n", path, tmp);
                 free(phs);
-                return -1;
+                return refuse("bad {SEQ:start} syntax in '%s': %s", path, tmp);
             }
             ph->min = start;
             ph->max = 0;
@@ -139,7 +134,7 @@ static char *load_file(const char *path, int *out_len)
 {
     FILE *f = fopen(path, "rb");
     if (!f) {
-        fprintf(stderr, "Error: cannot open raw request file '%s'\n", path);
+        refuse("cannot open raw request file '%s'", path);
         return NULL;
     }
     fseek(f, 0, SEEK_END);
@@ -148,7 +143,7 @@ static char *load_file(const char *path, int *out_len)
     /* one byte more, NUL: the Host header fallback reads it with strstr */
     char *buf = xmalloc(sz + 1);
     if ((long)fread(buf, 1, sz, f) != sz) {
-        fprintf(stderr, "Error: failed to read '%s'\n", path);
+        refuse("failed to read '%s'", path);
         free(buf);
         fclose(f);
         return NULL;
@@ -180,10 +175,8 @@ static int split_raw_list(const char *list, char ***out, int *count)
     char *saveptr;
     for (char *tok = strtok_r(dup, ",", &saveptr); tok; tok = strtok_r(NULL, ",", &saveptr)) {
         if (n == MAX_TEMPLATES) {
-            fprintf(stderr, "Error: at most %d --raw templates supported (got more)\n",
-                    MAX_TEMPLATES);
             free(dup); free_paths(paths, n);
-            return -1;
+            return refuse("at most %d --raw templates supported (got more)", MAX_TEMPLATES);
         }
         if (n % 16 == 0)
             paths = xrealloc(paths, (size_t)(n + 16) * sizeof(*paths));
@@ -201,10 +194,8 @@ static int split_raw_list(const char *list, char ***out, int *count)
 static int list_raw_dir(const char *dir, char ***out, int *count)
 {
     DIR *d = opendir(dir);
-    if (!d) {
-        fprintf(stderr, "Error: --raw-dir: cannot open '%s' (%s)\n", dir, strerror(errno));
-        return -1;
-    }
+    if (!d)
+        return refuse("--raw-dir: cannot open '%s' (%s)", dir, strerror(errno));
     char **paths = NULL;
     int n = 0;
     const size_t dlen = strlen(dir);
@@ -221,9 +212,8 @@ static int list_raw_dir(const char *dir, char ***out, int *count)
             continue;
         }
         if (n == MAX_TEMPLATES) {
-            fprintf(stderr, "Error: --raw-dir %s holds more than %d templates\n", dir, MAX_TEMPLATES);
             free(path); closedir(d); free_paths(paths, n);
-            return -1;
+            return refuse("--raw-dir %s holds more than %d templates", dir, MAX_TEMPLATES);
         }
         if (n % 256 == 0)
             paths = xrealloc(paths, (size_t)(n + 256) * sizeof(*paths));
@@ -296,12 +286,9 @@ static int load_raw(options_t *o, request_tpl_t **out, int *num)
        here with nothing loaded. num_templates is a divisor in
        start_connect's template assignment, so zero is a SIGFPE. */
     if (count == 0) {
-        if (o->raw_dir)
-            fprintf(stderr, "Error: --raw-dir %s holds no template files\n", o->raw_dir);
-        else
-            fprintf(stderr, "Error: --raw listed no template files\n");
         free(paths);
-        return -1;
+        return o->raw_dir ? refuse("--raw-dir %s holds no template files", o->raw_dir)
+                          : refuse("--raw listed no template files");
     }
 
     request_tpl_t *templates = xcalloc(count, sizeof(request_tpl_t));
