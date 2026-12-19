@@ -451,12 +451,6 @@ static void *need(void *p, const int id, const char *what)
 
 void worker_init(worker_t *w)
 {
-    if (w->pipeline_depth > PIPELINE_DEPTH_MAX) {
-        fprintf(stderr, "[w%d] pipeline_depth %d exceeds PIPELINE_DEPTH_MAX (%d)\n",
-                w->id, w->pipeline_depth, PIPELINE_DEPTH_MAX);
-        exit(1);
-    }
-
     if (w->stats.num_tpl_latency)
         w->stats.tpl_latency = need(calloc(w->num_templates, sizeof(latency_hist_t)),
                                     w->id, "calloc");
