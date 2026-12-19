@@ -928,7 +928,7 @@ void worker_loop(worker_t *w)
                         /* Upgrade refused. This is a failed handshake, not a
                            response to a benchmark request, so it must not land
                            in status_*: in WebSocket mode those counters ARE the
-                           frame tally (stats_print reports status_2xx as "WS
+                           frame tally (report_text reports status_2xx as "WS
                            frames"), and a refusal carrying a 2xx would push
                            status_2xx above `responses`, which main's
                            expected-status check subtracts it from, unsigned. */

@@ -224,7 +224,7 @@ static void skew_tpl_fill(skew_tpl_t *out, const worker_stats_t *s, const int t,
  * Then settle_sec, for the server to do whatever it does about it, and the
  * caller measures the skewed window. Returns 0, or -1 when Ctrl-C came, or the
  * even window had no responses, or no reading placed a connection anywhere. */
-int run_skew(run_t *r)
+int skew_run(run_t *r)
 {
     thread_ctx_t *ctxs = r->ctxs;
     const int num_threads = r->o->num_threads, window_sec = r->o->duration_sec;

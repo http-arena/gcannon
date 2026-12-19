@@ -195,7 +195,7 @@ int run_steps(run_t *r)
 {
     /* Each window's merged stats land in total or alt, in turns */
     worker_stats_t *alt = stats_new(r->total.num_tpl_latency);
-    const worker_stats_t *shown = r->o->sess_on ? run_sessions(r, alt) : run_ramp(r, alt);
+    const worker_stats_t *shown = r->o->sess_on ? sess_run(r, alt) : ramp_run(r, alt);
     if (shown && shown != &r->total)
         stats_copy(&r->total, shown);
     stats_free(alt);
@@ -238,7 +238,7 @@ int run_window(run_t *r)
     /* --skew: the even window, then the readings and the quiet connections;
        the window below is the skewed one */
     if (o->skew_on && g_running &&
-        run_skew(r) < 0 &&
+        skew_run(r) < 0 &&
         g_running) {
         run_join(r);
         return 1;
@@ -303,10 +303,9 @@ int run_report(run_t *r)
     if (o->json_mode) {
         report_json(r);
     } else {
-        stats_print(&r->total, r->elapsed, r->num_templates, o->ws_mode);
-        if (o->rate > 0) stats_print_rate(&r->total, r->elapsed, r->rate,
-                                          r->conns,
-                                          o->no_catch_up);
+        report_text(&r->total, r->elapsed, r->num_templates, o->ws_mode);
+        if (o->rate > 0)
+            report_rate(&r->total, r->elapsed, r->rate, r->conns, o->no_catch_up);
         if (o->ramp.p99_us) ramp_print_result(r);
         if (o->skew_on) skew_print_result(r);
         if (o->sess_on) sess_print_result(r);

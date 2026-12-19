@@ -54,7 +54,7 @@ static void print_counts(const char *label, const uint64_t *counts, const int n)
     printf("\n");
 }
 
-void stats_print(const worker_stats_t *s, double elapsed_sec, int num_templates,
+void report_text(const worker_stats_t *s, double elapsed_sec, int num_templates,
                  int ws_mode)
 {
     char p50[32], p90[32], p99[32], p999[32];
@@ -244,8 +244,8 @@ void report_json(const run_t *r)
     printf("\n}\n");
 }
 
-void stats_print_rate(const worker_stats_t *s, double elapsed_sec,
-                      double target_rate, int num_connections, int no_catch_up)
+void report_rate(const worker_stats_t *s, double elapsed_sec,
+                 double target_rate, int num_connections, int no_catch_up)
 {
     const double rps = per_sec(s->responses, elapsed_sec);
     char lag[32];

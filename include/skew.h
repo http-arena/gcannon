@@ -45,6 +45,6 @@ void skew_print_json(const struct run *r);
 
 /* Before the skewed window: the even one, the readings and the quiet
    connections. 0, or -1 when the run can't go on. */
-int  run_skew(struct run *r);
+int  skew_run(struct run *r);
 /* After it, once the workers have stopped and total holds the window */
 void skew_end(struct run *r);

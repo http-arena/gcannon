@@ -60,4 +60,4 @@ void ramp_print_json(const struct run *r);
 
 /* --ramp-p99's steps: the stats the results describe, total or alt, or NULL
    when Ctrl-C came before the first window */
-const worker_stats_t *run_ramp(struct run *r, worker_stats_t *alt);
+const worker_stats_t *ramp_run(struct run *r, worker_stats_t *alt);

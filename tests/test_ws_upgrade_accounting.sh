@@ -4,7 +4,7 @@
 #
 # It used to be tallied into status_2xx..status_other. Two things went wrong:
 #
-#   * In WebSocket mode status_2xx IS the frame count — stats_print reports it
+#   * In WebSocket mode status_2xx IS the frame count — report_text reports it
 #     as "WS frames" — so refusals inflated the frame total above the number of
 #     frames actually received.
 #   * main.c computes `unexpected = responses - status_2xx` in uint64_t when

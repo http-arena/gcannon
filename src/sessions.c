@@ -496,7 +496,7 @@ out:
     return best ? best : last;
 }
 
-const worker_stats_t *run_sessions(run_t *r, worker_stats_t *alt)
+const worker_stats_t *sess_run(run_t *r, worker_stats_t *alt)
 {
     sess_stats_t *ss = xcalloc(3, sizeof(*ss));
     sess_run_t run = {

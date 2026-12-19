@@ -254,7 +254,7 @@ static ramp_step_t ramp_evaluate(const worker_stats_t *s, const options_t *o,
  * holding the last step that passed, or else the last window measured, and
  * sets r's elapsed, conns and rate from that window; NULL if Ctrl-C came
  * before any. */
-const worker_stats_t *run_ramp(run_t *r, worker_stats_t *alt)
+const worker_stats_t *ramp_run(run_t *r, worker_stats_t *alt)
 {
     thread_ctx_t *ctxs = r->ctxs;
     const int num_threads = r->o->num_threads;
