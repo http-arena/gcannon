@@ -28,53 +28,35 @@ void hist_merge(latency_hist_t *dst, const latency_hist_t *src)
         dst->tier2[i] += src->tier2[i];
 }
 
-/* The latency under which pct of count samples fell. A worker_stats_t holds
-   the two tiers itself rather than in a latency_hist_t, so both kinds pass
-   theirs in. */
-static uint64_t tiers_percentile(const uint32_t *tier1, const uint32_t *tier2,
-                                 const uint64_t count, const double pct)
+/* The latency under which pct of the samples fell */
+uint64_t hist_percentile(const latency_hist_t *h, double pct)
 {
-    if (count == 0) return 0;
+    if (h->count == 0) return 0;
 
-    const uint64_t target = (uint64_t)(count * pct);
+    const uint64_t target = (uint64_t)(h->count * pct);
     uint64_t cumulative = 0;
 
     for (int i = 0; i < TIER1_BUCKETS; i++) {
-        cumulative += tier1[i];
+        cumulative += h->tier1[i];
         if (cumulative > target)
             return (uint64_t)i;
     }
     for (int i = 0; i < TIER2_BUCKETS; i++) {
-        cumulative += tier2[i];
+        cumulative += h->tier2[i];
         if (cumulative > target)
             return TIER1_MAX_US + (uint64_t)i * TIER2_STEP_US;
     }
     return TIER2_MAX_US;
 }
 
-uint64_t hist_percentile(const latency_hist_t *h, double pct)
-{
-    return tiers_percentile(h->tier1, h->tier2, h->count, pct);
-}
-
 uint64_t stats_percentile(const worker_stats_t *s, double pct)
 {
-    return tiers_percentile(s->tier1, s->tier2, s->latency_count, pct);
+    return hist_percentile(&s->lat, pct);
 }
 
 void stats_record_latency(worker_stats_t *s, uint64_t latency_us)
 {
-    s->latency_count++;
-    s->latency_sum_us += latency_us;
-
-    if (latency_us < TIER1_MAX_US) {
-        s->tier1[latency_us]++;
-    } else if (latency_us < TIER2_MAX_US) {
-        const uint32_t idx = (latency_us - TIER1_MAX_US) / TIER2_STEP_US;
-        s->tier2[idx]++;
-    } else {
-        s->overflow++;
-    }
+    hist_record(&s->lat, latency_us);
 }
 
 void stats_merge(worker_stats_t *dst, const worker_stats_t *src)
@@ -93,9 +75,6 @@ void stats_merge(worker_stats_t *dst, const worker_stats_t *src)
     dst->status_other   += src->status_other;
     dst->ws_upgrades    += src->ws_upgrades;
     dst->ws_upgrade_failures += src->ws_upgrade_failures;
-    dst->latency_count  += src->latency_count;
-    dst->latency_sum_us += src->latency_sum_us;
-    dst->overflow       += src->overflow;
     dst->paced_sends    += src->paced_sends;
     dst->paced_late     += src->paced_late;
     dst->conns_active   += src->conns_active;
@@ -110,10 +89,7 @@ void stats_merge(worker_stats_t *dst, const worker_stats_t *src)
         dst->tpl_responses_2xx[i] += src->tpl_responses_2xx[i];
     }
 
-    for (int i = 0; i < TIER1_BUCKETS; i++)
-        dst->tier1[i] += src->tier1[i];
-    for (int i = 0; i < TIER2_BUCKETS; i++)
-        dst->tier2[i] += src->tier2[i];
+    hist_merge(&dst->lat, &src->lat);
 
     if (src->tpl_latency && dst->tpl_latency) {
         int n = dst->num_tpl_latency < src->num_tpl_latency

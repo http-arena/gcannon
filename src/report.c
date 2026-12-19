@@ -58,7 +58,7 @@ void stats_print(const worker_stats_t *s, double elapsed_sec, int num_templates,
     format_latency(p99,  sizeof(p99),  stats_percentile(s, 0.99));
     format_latency(p999, sizeof(p999), stats_percentile(s, 0.999));
 
-    const uint64_t avg_us = s->latency_count ? s->latency_sum_us / s->latency_count : 0;
+    const uint64_t avg_us = s->lat.count ? s->lat.sum_us / s->lat.count : 0;
     format_latency(avg_buf, sizeof(avg_buf), avg_us);
 
     format_count(rps_buf, sizeof(rps_buf), (uint64_t)per_sec(s->responses, elapsed_sec));
@@ -92,10 +92,10 @@ void stats_print(const worker_stats_t *s, double elapsed_sec, int num_templates,
     }
 
     printf("  Latency samples: %lu / %lu responses (%.1f%%)\n",
-           s->latency_count, s->responses,
-           s->responses ? 100.0 * s->latency_count / s->responses : 0.0);
-    if (s->overflow)
-        printf("  Latency overflow (>5s): %u\n", s->overflow);
+           s->lat.count, s->responses,
+           s->responses ? 100.0 * s->lat.count / s->responses : 0.0);
+    if (s->lat.overflow)
+        printf("  Latency overflow (>5s): %u\n", s->lat.overflow);
     if (s->reconnects)
         printf("  Reconnects: %lu\n", s->reconnects);
     if (s->connect_errors || s->read_errors || s->timeouts) {
@@ -138,8 +138,8 @@ void stats_print_json(const worker_stats_t *s, double elapsed_sec,
                       const ramp_result_t *ramp, const skew_result_t *skew,
                       const sess_result_t *sessions)
 {
-    const uint64_t avg_us = s->latency_count
-                            ? s->latency_sum_us / s->latency_count : 0;
+    const uint64_t avg_us = s->lat.count
+                            ? s->lat.sum_us / s->lat.count : 0;
     const double rps = per_sec(s->responses, elapsed_sec);
     const double bw = per_sec(s->bytes_read, elapsed_sec);
 
@@ -165,7 +165,7 @@ void stats_print_json(const worker_stats_t *s, double elapsed_sec,
     printf("    \"p90\": %lu,\n", stats_percentile(s, 0.90));
     printf("    \"p99\": %lu,\n", stats_percentile(s, 0.99));
     printf("    \"p999\": %lu,\n", stats_percentile(s, 0.999));
-    printf("    \"samples\": %lu\n", s->latency_count);
+    printf("    \"samples\": %lu\n", s->lat.count);
     printf("  },\n");
 
     if (ws_mode) {

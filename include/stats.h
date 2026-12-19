@@ -16,7 +16,7 @@
 #define TIER2_STEP_US   100
 #define TIER2_MAX_US    (TIER1_MAX_US + TIER2_BUCKETS * TIER2_STEP_US)
 
-/* Per-template latency histogram (same two-tier layout, heap-allocated) */
+/* A latency histogram: a run's, a template's, a connect time's */
 typedef struct latency_hist {
     uint32_t tier1[TIER1_BUCKETS];
     uint32_t tier2[TIER2_BUCKETS];
@@ -42,11 +42,7 @@ typedef struct worker_stats {
     uint64_t ws_upgrade_failures;  /* upgrades the server refused; kept out of
                                       status_* because those double as the frame
                                       count in WebSocket mode */
-    uint32_t tier1[TIER1_BUCKETS];
-    uint32_t tier2[TIER2_BUCKETS];
-    uint32_t overflow;
-    uint64_t latency_count;
-    uint64_t latency_sum_us;
+    latency_hist_t lat;            /* every response's latency */
     /* indexed by a connection's stat_idx: its template, or with more than
        MAX_TRACKED_TEMPLATES templates the last slot, which nothing reports */
     uint64_t tpl_responses[MAX_TRACKED_TEMPLATES + 1];
