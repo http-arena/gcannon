@@ -75,17 +75,17 @@ static void ramp_describe(char *buf, const size_t sz, const ramp_step_t *st,
     }
 }
 
-void ramp_print_plan(const int start, const double factor, const int increment,
-                     const uint64_t p99_max_us)
+void ramp_print_plan(const run_t *r)
 {
+    const ramp_plan_t *p = &r->o->ramp;
     char thr[32], step[32];
-    format_latency(thr, sizeof(thr), p99_max_us);
-    if (increment > 0)
-        snprintf(step, sizeof(step), "+%d", increment);
+    format_latency(thr, sizeof(thr), p->p99_us);
+    if (p->increment > 0)
+        snprintf(step, sizeof(step), "+%d", p->increment);
     else
-        snprintf(step, sizeof(step), "x%g", factor);
+        snprintf(step, sizeof(step), "x%g", p->factor);
     printf("  Ramp:      from %d connection%s, %s per step, while p99 stays within %s\n",
-           start, plural((uint64_t)start), step, thr);
+           p->start, plural((uint64_t)p->start), step, thr);
 }
 
 void ramp_print_header(FILE *out)
@@ -117,10 +117,11 @@ void ramp_print_step(FILE *out, const ramp_step_t *st, const uint64_t p99_max_us
     fflush(out);
 }
 
-void ramp_print_result(const ramp_result_t *r)
+void ramp_print_result(const run_t *run)
 {
+    const ramp_result_t *r = &run->ramp;
     char thr[32];
-    format_latency(thr, sizeof(thr), r->p99_max_us);
+    format_latency(thr, sizeof(thr), run->o->ramp.p99_us);
 
     printf("  Ramp:       held p99 within %s ", thr);
     if (r->best >= 0) {
@@ -140,15 +141,16 @@ void ramp_print_result(const ramp_result_t *r)
         printf("; interrupted\n");
     } else {
         char why[128];
-        ramp_describe(why, sizeof(why), last, r->p99_max_us);
+        ramp_describe(why, sizeof(why), last, run->o->ramp.p99_us);
         printf("; at %d, %s\n", last->connections, why);
     }
 }
 
-void ramp_print_json(const ramp_result_t *r)
+void ramp_print_json(const run_t *run)
 {
+    const ramp_result_t *r = &run->ramp;
     printf(",\n  \"ramp\": {\n");
-    printf("    \"p99_max_us\": %lu,\n", r->p99_max_us);
+    printf("    \"p99_max_us\": %lu,\n", run->o->ramp.p99_us);
     printf("    \"max_connections\": %d,\n",
            r->best >= 0 ? r->steps[r->best].connections : 0);
     printf("    \"stopped\": \"%s\",\n", ramp_verdict_name(r->stop));
@@ -177,7 +179,7 @@ void ramp_print_json(const ramp_result_t *r)
 }
 
 /* The step after n connections: always more, never past the ceiling */
-static int ramp_next(const ramp_plan_t *p, const int n)
+static int ramp_next(const ramp_plan_t *p, const int n, const int ceiling)
 {
     double next;
     if (p->increment > 0) {
@@ -187,14 +189,14 @@ static int ramp_next(const ramp_plan_t *p, const int n)
         if (next < (double)n * p->factor) next += 1;   /* round up */
     }
     if (next < (double)n + 1) next = (double)n + 1;
-    if (next > p->ceiling)    next = p->ceiling;
+    if (next > ceiling)       next = ceiling;
     return (int)next;
 }
 
 /* One window of a step, from the workers' merged copies: its figures and
    whether it passed. settled is how many of the step's connections had set
    up when the window opened. */
-static ramp_step_t ramp_evaluate(const worker_stats_t *s, const ramp_plan_t *p,
+static ramp_step_t ramp_evaluate(const worker_stats_t *s, const options_t *o,
                                  const int n, const int settled, const int retry,
                                  const double elapsed)
 {
@@ -213,8 +215,8 @@ static ramp_step_t ramp_evaluate(const worker_stats_t *s, const ramp_plan_t *p,
         .dead        = s->conns_dead,
         .silent      = s->conns_silent,
         .errors      = s->connect_errors + s->read_errors + s->ws_upgrade_failures,
-        .unexpected  = unexpected_responses(s, p->expected_status),
-        .dropped     = p->reconnect_quota ? 0 : s->reconnects,
+        .unexpected  = unexpected_responses(s, o->expected_status),
+        .dropped     = o->requests_per_conn > 0 ? 0 : s->reconnects,   /* -r's are its own */
     };
     if (st.dead)                    st.verdict = RAMP_SOCKETS;
     else if (settled < n)           st.verdict = RAMP_SETUP;
@@ -223,7 +225,7 @@ static ramp_step_t ramp_evaluate(const worker_stats_t *s, const ramp_plan_t *p,
     else if (st.silent)             st.verdict = RAMP_SILENT;
     else if (st.unexpected)         st.verdict = RAMP_STATUS;
     else if (st.errors)             st.verdict = RAMP_ERRORS;
-    else if (st.p99_us > p->p99_us) st.verdict = RAMP_P99;
+    else if (st.p99_us > o->ramp.p99_us) st.verdict = RAMP_P99;
     else                            st.verdict = RAMP_OK;
     return st;
 }
@@ -257,7 +259,6 @@ const worker_stats_t *run_ramp(run_t *r, worker_stats_t *alt)
     ramp_result_t *res = &r->ramp;
     worker_stats_t *a = &r->total, *b = alt, *cur = a, *best = NULL;
     int cap = 0;
-    res->p99_max_us = p->p99_us;
     res->best = -1;
     res->stop = RAMP_INTERRUPTED;
 
@@ -271,13 +272,13 @@ const worker_stats_t *run_ramp(run_t *r, worker_stats_t *alt)
         /* A step takes up to p->tries windows: a failing one is measured again,
            and the last step takes them all. The results are the best passing
            window (lowest p99) of the last step that passed. */
-        const int last = n >= p->ceiling;
+        const int last = n >= r->o->num_connections;
         int passed = 0;
         ramp_verdict_t failed = RAMP_OK;
         for (int w = 0; w < p->tries; w++) {
-            const int settled = wait_settled(ctxs, num_threads, n, p->warmup_max_sec);
-            if (!w && p->settle_sec > 0)
-                sleep_running(p->settle_sec * 1000L);
+            const int settled = wait_settled(ctxs, num_threads, n, r->o->warmup_max_sec);
+            if (!w && r->o->settle_sec > 0)
+                sleep_running(r->o->settle_sec * 1000L);
             if (!g_running) goto out;
 
             ctl_all(ctxs, num_threads, CTL_RESET);
@@ -286,7 +287,7 @@ const worker_stats_t *run_ramp(run_t *r, worker_stats_t *alt)
             /* The window's edges, for whoever reads the server's own counters
                (CPU, memory) over exactly the steps measured */
             fprintf(stderr, "gcannon: step %d window open, %d connections\n", res->num_steps + 1, n);
-            sleep_running(p->window_sec * 1000L);
+            sleep_running(r->o->duration_sec * 1000L);
             if (!g_running) goto out;   /* a window cut short says nothing */
             ctl_all(ctxs, num_threads, CTL_SNAPSHOT);
             fprintf(stderr, "gcannon: step %d window closed\n", res->num_steps + 1);
@@ -302,7 +303,7 @@ const worker_stats_t *run_ramp(run_t *r, worker_stats_t *alt)
                 cap = cap ? cap * 2 : 16;
                 res->steps = xrealloc(res->steps, (size_t)cap * sizeof(*res->steps));
             }
-            const ramp_step_t st = ramp_evaluate(cur, p, n, settled, w > 0, elapsed);
+            const ramp_step_t st = ramp_evaluate(cur, r->o, n, settled, w > 0, elapsed);
             res->steps[res->num_steps++] = st;
 
             const int ok = st.verdict == RAMP_OK;
@@ -332,7 +333,7 @@ const worker_stats_t *run_ramp(run_t *r, worker_stats_t *alt)
             res->stop = RAMP_CEILING;
             goto out;
         }
-        n = ramp_next(p, n);
+        n = ramp_next(p, n, r->o->num_connections);
     }
 out:
     if (!best && !res->num_steps)

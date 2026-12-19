@@ -85,12 +85,11 @@ static void print_banner(const run_t *r)
                o->rate, o->interval_ns / 1e9,
                o->no_catch_up ? ", missed ones skipped" : "");
     if (o->ramp.p99_us)
-        ramp_print_plan(o->ramp.start, o->ramp.factor, o->ramp.increment, o->ramp.p99_us);
+        ramp_print_plan(r);
     if (o->skew_on)
-        skew_print_plan(o->skew_pct, o->skew_keep, o->skew_active, o->skew_cost,
-                        o->skew_settle_sec, o->skew_cpus);
+        skew_print_plan(r);
     if (o->sess_on)
-        sess_print_plan(&o->sess_plan, o->sess_requests, o->sess_think, o->sess_mix);
+        sess_print_plan(r);
     printf("\n");
 }
 
@@ -102,10 +101,6 @@ void run_start(run_t *r, const options_t *o, request_tpl_t *templates, const int
     r->num_templates = num_templates;
     r->conns         = o->num_connections;
     r->rate          = o->rate;
-    r->skew = (skew_result_t){
-        .share_pct = o->skew_pct, .keep = o->skew_keep, .active = o->skew_active,
-        .settle_sec = o->skew_settle_sec, .server_cpus = o->skew_cpus, .cost = o->skew_cost,
-    };
     if (!o->json_mode)
         print_banner(r);
 
@@ -302,26 +297,15 @@ int run_report(run_t *r)
 {
     const options_t *o = r->o;
     if (o->json_mode) {
-        char target[sizeof(o->host) + 16 + sizeof(o->path)];
-        if (o->port == 80)
-            snprintf(target, sizeof(target), "%s%s", o->host, o->path);
-        else
-            snprintf(target, sizeof(target), "%s:%d%s", o->host, o->port, o->path);
-        target[511] = '\0';   /* the most it has ever been */
-        stats_print_json(&r->total, r->elapsed, r->num_templates, o->ws_mode,
-                         target, r->conns, o->num_threads,
-                         o->pipeline_depth, o->duration_sec, r->rate, o->no_catch_up,
-                         o->ramp.p99_us ? &r->ramp : NULL,
-                         o->skew_on ? &r->skew : NULL,
-                         o->sess_on ? &r->sess : NULL);
+        report_json(r);
     } else {
         stats_print(&r->total, r->elapsed, r->num_templates, o->ws_mode);
         if (o->rate > 0) stats_print_rate(&r->total, r->elapsed, r->rate,
                                           r->conns,
                                           o->no_catch_up);
-        if (o->ramp.p99_us) ramp_print_result(&r->ramp);
-        if (o->skew_on) skew_print_result(&r->skew);
-        if (o->sess_on) sess_print_result(&r->sess);
+        if (o->ramp.p99_us) ramp_print_result(r);
+        if (o->skew_on) skew_print_result(r);
+        if (o->sess_on) sess_print_result(r);
     }
 
     /* Check for unexpected status codes (exit code) */

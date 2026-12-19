@@ -38,19 +38,20 @@ static void sess_describe(char *buf, const size_t sz, const sess_step_t *st,
                               st->connect_errors + st->read_errors, p99_max_us);
 }
 
-void sess_print_plan(const sess_plan_t *p, const char *requests, const char *think,
-                     const char *mix)
+void sess_print_plan(const run_t *r)
 {
+    const options_t *o = r->o;
+    const sess_plan_t *p = &o->sess_plan;
     printf("  Sessions:  ");
     for (int i = 0; i < p->num_rates; i++)
         printf("%s%d", i ? ", " : "", p->rates[i]);
-    if (p->settle_sec > 0)
+    if (o->settle_sec > 0)
         printf(" new a second, each step %ds to settle, then a %ds window\n",
-               p->settle_sec, p->window_sec);
+               o->settle_sec, p->window_sec);
     else
         printf(" new a second, each step a %ds window\n", p->window_sec);
-    printf("             requests %s; think %s; mix %s\n", requests, think ? think : "0",
-           mix ? mix : "even");
+    printf("             requests %s; think %s; mix %s\n", o->sess_requests,
+           o->sess_think ? o->sess_think : "0", o->sess_mix ? o->sess_mix : "even");
     if (p->p99_us) {
         char thr[32];
         format_latency(thr, sizeof(thr), p->p99_us);
@@ -129,8 +130,9 @@ void sess_print_row(FILE *out, const sess_row_t *r)
     fflush(out);
 }
 
-void sess_print_result(const sess_result_t *r)
+void sess_print_result(const run_t *run)
 {
+    const sess_result_t *r = &run->sess;
     printf("  Sessions:   ");
     if (r->best >= 0) {
         const sess_step_t *b = &r->steps[r->best];
@@ -149,19 +151,20 @@ void sess_print_result(const sess_result_t *r)
         printf("; interrupted\n");
     } else {
         char why[128];
-        sess_describe(why, sizeof(why), last, r->plan->p99_us);
+        sess_describe(why, sizeof(why), last, run->o->sess_plan.p99_us);
         printf("; at %d, %s\n", last->rate, why);
     }
 }
 
-void sess_print_json(const sess_result_t *r)
+void sess_print_json(const run_t *run)
 {
-    const sess_plan_t *p = r->plan;
+    const sess_result_t *r = &run->sess;
+    const sess_plan_t *p = &run->o->sess_plan;
     printf(",\n  \"sessions\": {\n    \"rates\": [");
     for (int i = 0; i < p->num_rates; i++)
         printf("%s%d", i ? ", " : "", p->rates[i]);
     printf("], \"settle_sec\": %d, \"window_sec\": %d,\n    \"requests\": [",
-           p->settle_sec, p->window_sec);
+           run->o->settle_sec, p->window_sec);
     for (int i = 0; i < p->num_req; i++)
         printf("%s{\"lo\": %d, \"hi\": %d, \"weight\": %g}", i ? ", " : "",
                p->req[i].lo, p->req[i].hi, p->req[i].weight);
@@ -172,7 +175,7 @@ void sess_print_json(const sess_result_t *r)
     printf("],\n    \"mix\": [");
     for (int i = 0; i < p->num_mix; i++)
         printf("%s%g", i ? ", " : "", p->mix[i]);
-    printf("], \"max_open\": %d, \"p99_max_us\": ", p->max_open);
+    printf("], \"max_open\": %d, \"p99_max_us\": ", run->o->num_connections);
     if (p->p99_us)
         printf("%lu", p->p99_us);
     else
@@ -234,7 +237,7 @@ typedef struct sess_run {
     thread_ctx_t      *ctxs;
     int                num_threads;
     int                num_templates;
-    const sess_plan_t *plan;
+    const options_t   *o;
     FILE              *out;          /* the step table */
     struct timespec    t0;           /* when the first step began */
     sess_acc_t         piece;        /* the workers' copies at a cut, summed */
@@ -322,7 +325,7 @@ static int sess_wait(sess_run_t *r, const long until_ms)
 static sess_step_t sess_evaluate(const sess_run_t *r, const worker_stats_t *s,
                                  const sess_stats_t *ss, const int retry, const double elapsed)
 {
-    const sess_plan_t *p = r->plan;
+    const sess_plan_t *p = &r->o->sess_plan;
     sess_step_t st = {
         .step            = r->step,
         .rate            = p->rates[r->step - 1],
@@ -353,7 +356,7 @@ static sess_step_t sess_evaluate(const sess_run_t *r, const worker_stats_t *s,
         .status_4xx      = s->status_4xx,
         .status_5xx      = s->status_5xx,
         .status_other    = s->status_other,
-        .unexpected      = unexpected_responses(s, p->expected_status),
+        .unexpected      = unexpected_responses(s, r->o->expected_status),
         .num_tpl         = r->num_templates,
     };
     for (int t = 0; t < r->num_templates; t++) {
@@ -391,11 +394,10 @@ static sess_step_t sess_evaluate(const sess_run_t *r, const worker_stats_t *s,
  * window measured; NULL if Ctrl-C came before any. */
 static worker_stats_t *sess_steps(sess_run_t *r)
 {
-    const sess_plan_t *p = r->plan;
+    const sess_plan_t *p = &r->o->sess_plan;
     sess_result_t *res = r->res;
     worker_stats_t *cur = r->a, *best = NULL, *last = NULL;
     int cap = 0;
-    res->plan = p;
     res->best = -1;
     res->stop = RAMP_INTERRUPTED;
 
@@ -414,13 +416,13 @@ static worker_stats_t *sess_steps(sess_run_t *r)
         ctl_all(r->ctxs, r->num_threads, CTL_STEP);
         r->step = k + 1;
         fprintf(stderr, "gcannon: step %d begins, %d sessions/s\n", r->step, rate);
-        const long settle_ms = k > 0 && rate == p->rates[k - 1] ? 0 : p->settle_sec * 1000L;
+        const long settle_ms = k > 0 && rate == p->rates[k - 1] ? 0 : r->o->settle_sec * 1000L;
         if (sess_wait(r, ms_since(&r->t0) + settle_ms) < 0)
             goto out;
 
         int passed = 0;
         ramp_verdict_t failed = RAMP_OK;
-        for (int t = 0; t < p->tries && !passed; t++) {
+        for (int t = 0; t < r->o->ramp.tries && !passed; t++) {
             if (sess_cut(r) < 0)   /* the window opens */
                 goto out;
             r->win.s = cur;
@@ -445,7 +447,7 @@ static worker_stats_t *sess_steps(sess_run_t *r)
             const sess_step_t st = sess_evaluate(r, cur, r->win.ss, t > 0, elapsed);
             res->steps[res->num_steps++] = st;
             passed = st.verdict == RAMP_OK;
-            sess_print_step(r->out, &st, p->p99_us, !passed && t + 1 < p->tries);
+            sess_print_step(r->out, &st, p->p99_us, !passed && t + 1 < r->o->ramp.tries);
             if (passed) {
                 res->best = res->num_steps - 1;
                 best = cur;
@@ -475,7 +477,7 @@ const worker_stats_t *run_sessions(run_t *r, worker_stats_t *alt)
     sess_stats_t *ss = xcalloc(3, sizeof(*ss));
     sess_run_t run = {
         .ctxs = r->ctxs, .num_threads = r->o->num_threads, .num_templates = r->num_templates,
-        .plan = &r->o->sess_plan, .out = r->o->json_mode ? stderr : stdout,
+        .o = r->o, .out = r->o->json_mode ? stderr : stdout,
         .piece = { stats_new(r->total.num_tpl_latency), &ss[0] },
         .row   = { stats_new(r->total.num_tpl_latency), &ss[1] },
         .win   = { &r->total, &ss[2] },

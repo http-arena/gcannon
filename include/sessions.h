@@ -25,12 +25,8 @@ typedef struct sess_think {
 typedef struct sess_plan {
     const int             *rates;        /* new sessions a second, one step each */
     int                    num_rates;
-    int                    settle_sec;   /* --settle, before each step's window */
     int                    window_sec;   /* -d */
-    int                    tries;        /* --ramp-tries: windows a failing step may take */
     uint64_t               p99_us;       /* --ramp-p99, 0 = no threshold */
-    int                    expected_status;
-    int                    max_open;     /* -c */
     const sess_requests_t *req;
     int                    num_req;
     const sess_think_t    *think;
@@ -95,7 +91,6 @@ typedef struct sess_row {
 } sess_row_t;
 
 typedef struct sess_result {
-    const sess_plan_t *plan;
     sess_step_t       *steps;      /* every window measured, in order */
     int                num_steps;
     int                best;       /* the passing window of the last step that
@@ -112,13 +107,12 @@ void sess_stats_merge(sess_stats_t *dst, const sess_stats_t *src, int later);
 /* The plan for the banner (the lists as given on the command line), the step
    table (a header, then a line per window as it is measured), a line of the
    timeline, the outcome after the results, and the JSON block */
-void sess_print_plan(const sess_plan_t *p, const char *requests, const char *think,
-                     const char *mix);
+void sess_print_plan(const struct run *r);
 void sess_print_header(FILE *out, int num_templates);
 void sess_print_step(FILE *out, const sess_step_t *st, uint64_t p99_max_us, int again);
 void sess_print_row(FILE *out, const sess_row_t *row);
-void sess_print_result(const sess_result_t *r);
-void sess_print_json(const sess_result_t *r);
+void sess_print_result(const struct run *r);
+void sess_print_json(const struct run *r);
 
 /* --session-rate's steps: the stats the results describe, total or alt, or
    NULL when Ctrl-C came before the first window */

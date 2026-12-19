@@ -2,9 +2,7 @@
 
 #include <stdio.h>
 
-#include "ramp.h"
-#include "sessions.h"
-#include "skew.h"
+#include "run.h"
 
 void format_latency(char *buf, size_t sz, const uint64_t us)
 {
@@ -130,14 +128,17 @@ void stats_print(const worker_stats_t *s, double elapsed_sec, int num_templates,
     }
 }
 
-void stats_print_json(const worker_stats_t *s, double elapsed_sec,
-                      int num_templates, int ws_mode,
-                      const char *target, int num_connections, int num_threads,
-                      int pipeline_depth, int duration_sec, double target_rate,
-                      int no_catch_up,
-                      const ramp_result_t *ramp, const skew_result_t *skew,
-                      const sess_result_t *sessions)
+void report_json(const run_t *r)
 {
+    const options_t *o = r->o;
+    const worker_stats_t *s = &r->total;
+    const double elapsed_sec = r->elapsed, target_rate = r->rate;
+    char target[sizeof(o->host) + 16 + sizeof(o->path)];
+    if (o->port == 80)
+        snprintf(target, sizeof(target), "%s%s", o->host, o->path);
+    else
+        snprintf(target, sizeof(target), "%s:%d%s", o->host, o->port, o->path);
+    target[511] = '\0';   /* the most it has ever been */
     const uint64_t avg_us = s->lat.count
                             ? s->lat.sum_us / s->lat.count : 0;
     const double rps = per_sec(s->responses, elapsed_sec);
@@ -146,11 +147,11 @@ void stats_print_json(const worker_stats_t *s, double elapsed_sec,
     printf("{\n");
     printf("  \"version\": \"%s\",\n", GCANNON_VERSION);
     printf("  \"target\": \"%s\",\n", target);
-    printf("  \"mode\": \"%s\",\n", ws_mode ? "websocket" : "http");
-    printf("  \"connections\": %d,\n", num_connections);
-    printf("  \"threads\": %d,\n", num_threads);
-    printf("  \"pipeline_depth\": %d,\n", pipeline_depth);
-    printf("  \"duration_sec\": %d,\n", duration_sec);
+    printf("  \"mode\": \"%s\",\n", o->ws_mode ? "websocket" : "http");
+    printf("  \"connections\": %d,\n", r->conns);
+    printf("  \"threads\": %d,\n", o->num_threads);
+    printf("  \"pipeline_depth\": %d,\n", o->pipeline_depth);
+    printf("  \"duration_sec\": %d,\n", o->duration_sec);
     printf("  \"elapsed_sec\": %.3f,\n", elapsed_sec);
 
     printf("  \"requests\": %lu,\n", s->requests);
@@ -168,7 +169,7 @@ void stats_print_json(const worker_stats_t *s, double elapsed_sec,
     printf("    \"samples\": %lu\n", s->lat.count);
     printf("  },\n");
 
-    if (ws_mode) {
+    if (o->ws_mode) {
         printf("  \"ws_upgrades\": %lu,\n", s->ws_upgrades);
         printf("  \"ws_upgrade_failures\": %lu,\n", s->ws_upgrade_failures);
         printf("  \"ws_frames\": %lu,\n", s->status_2xx);
@@ -190,9 +191,9 @@ void stats_print_json(const worker_stats_t *s, double elapsed_sec,
 
     printf("  \"reconnects\": %lu", s->reconnects);
 
-    if (num_templates > 1 && num_templates <= MAX_TRACKED_TEMPLATES) {
+    if (r->num_templates > 1 && r->num_templates <= MAX_TRACKED_TEMPLATES) {
         printf(",\n  \"per_template\": [");
-        for (int i = 0; i < num_templates; i++) {
+        for (int i = 0; i < r->num_templates; i++) {
             printf("%s\n    {\"responses\": %lu, \"2xx\": %lu", i ? "," : "",
                    s->tpl_responses[i], s->tpl_responses_2xx[i]);
             if (s->tpl_latency && i < s->num_tpl_latency && s->tpl_latency[i].count > 0) {
@@ -217,19 +218,19 @@ void stats_print_json(const worker_stats_t *s, double elapsed_sec,
         printf("    \"ratio\": %.4f,\n", rps / target_rate);
         printf("    \"paced_sends\": %lu,\n", s->paced_sends);
         printf("    \"late\": %lu,\n", s->paced_late);
-        if (no_catch_up)
+        if (o->no_catch_up)
             printf("    \"skipped\": %lu,\n", s->paced_skipped);
         printf("    \"max_lag_us\": %lu\n", s->paced_lag_max_us);
         printf("  },\n");
         printf("  \"connections_active\": %lu", s->conns_active);
     }
 
-    if (ramp)
-        ramp_print_json(ramp);
-    if (skew)
-        skew_print_json(skew);
-    if (sessions)
-        sess_print_json(sessions);
+    if (o->ramp.p99_us)
+        ramp_print_json(r);
+    if (o->skew_on)
+        skew_print_json(r);
+    if (o->sess_on)
+        sess_print_json(r);
 
     printf("\n}\n");
 }

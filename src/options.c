@@ -466,12 +466,8 @@ static int check_sessions(options_t *o)
     total = run = 0;
     for (int i = 0; i < p->num_think; i++) total += think[i].weight;
     for (int i = 0; i < p->num_think; i++) think[i].cum = (run += think[i].weight) / total;
-    p->settle_sec     = o->settle_sec;
-    p->window_sec      = o->duration_sec;
-    p->tries           = o->ramp.tries;
-    p->p99_us          = o->ramp.p99_us;
-    p->expected_status = o->expected_status;
-    p->max_open        = o->num_connections;
+    p->window_sec = o->duration_sec;
+    p->p99_us     = o->ramp.p99_us;
     o->ramp.p99_us = 0;        /* the threshold is the plan's: no --ramp-p99 ramp */
     o->per_tpl_latency = 1;    /* the step table gives each template's p99 */
     return 0;
@@ -527,12 +523,6 @@ static int check_ramp(options_t *o)
     if (r->start > o->num_connections)
         return refuse("--ramp (%d) must not be above -c (%d), where "
                       "the ramp stops", r->start, o->num_connections);
-    r->ceiling         = o->num_connections;
-    r->window_sec      = o->duration_sec;
-    r->settle_sec      = o->settle_sec;
-    r->warmup_max_sec  = o->warmup_max_sec;
-    r->expected_status = o->expected_status;
-    r->reconnect_quota = o->requests_per_conn > 0;
     return 0;
 }
 

@@ -13,12 +13,6 @@ typedef struct ramp_plan {
     int      start;           /* the first step's connections */
     double   factor;          /* x<factor> multiplies each step's connections... */
     int      increment;       /* ...or +<n> adds to them (factor is then 0) */
-    int      ceiling;         /* -c, the last step */
-    int      window_sec;      /* -d, each step's window */
-    int      settle_sec;      /* --settle, before each step's window */
-    int      warmup_max_sec;  /* --warmup-max, for each step's new connections */
-    int      expected_status; /* -s */
-    int      reconnect_quota; /* -r: reconnects are gcannon's own, not drops */
     int      tries;           /* --ramp-tries: the windows a failing step may take,
                                  and the last step, at -c, always takes */
 } ramp_plan_t;
@@ -60,7 +54,6 @@ typedef struct ramp_step {
 } ramp_step_t;
 
 typedef struct ramp_result {
-    uint64_t       p99_max_us;    /* the threshold */
     ramp_step_t   *steps;         /* every window measured, in order */
     int            num_steps;
     int            best;          /* the best window (lowest p99) of the last step
@@ -78,11 +71,11 @@ void ramp_verdict_describe(char *buf, size_t sz, ramp_verdict_t v, uint64_t unex
 
 /* The plan for the banner, the step table (a header, then one line per window
    as it is measured), the outcome after the results, and the JSON block */
-void ramp_print_plan(int start, double factor, int increment, uint64_t p99_max_us);
+void ramp_print_plan(const struct run *r);
 void ramp_print_header(FILE *out);
 void ramp_print_step(FILE *out, const ramp_step_t *st, uint64_t p99_max_us, int again);
-void ramp_print_result(const ramp_result_t *r);
-void ramp_print_json(const ramp_result_t *r);
+void ramp_print_result(const struct run *r);
+void ramp_print_json(const struct run *r);
 
 /* --ramp-p99's steps: the stats the results describe, total or alt, or NULL
    when Ctrl-C came before the first window */
