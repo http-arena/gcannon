@@ -603,14 +603,8 @@ void tui_print_results(const worker_stats_t *s, double elapsed_sec,
         printf(LBOT);
     }
 
-    /* ── expected status warning ── */
-    uint64_t expected_count = 0;
-    if (expected_status >= 200 && expected_status < 300)      expected_count = s->status_2xx;
-    else if (expected_status >= 300 && expected_status < 400)  expected_count = s->status_3xx;
-    else if (expected_status >= 400 && expected_status < 500)  expected_count = s->status_4xx;
-    else if (expected_status >= 500 && expected_status < 600)  expected_count = s->status_5xx;
-
-    uint64_t unexpected = s->responses - expected_count;
+    /* The same count the exit code goes by, which never wraps below zero */
+    const uint64_t unexpected = unexpected_responses(s, expected_status);
     if (unexpected > 0 && s->responses > 0) {
         printf("\n  " RED BOLD "WARNING" RST RED ": %lu/%lu responses (%.1f%%) "
                "had unexpected status (expected %dxx)" RST "\n",
