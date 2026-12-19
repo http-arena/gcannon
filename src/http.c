@@ -58,10 +58,12 @@ void http_parser_reset(http_parser_t *p)
 
 /*
  * Accumulate header data and parse with picohttpparser.
- * Extracts status code, Content-Length, and Transfer-Encoding.
+ * Extracts status code, Content-Length, and Transfer-Encoding, and when close
+ * is set, notes a Connection: close in *close.
  * Returns pointer past end of headers, or NULL if incomplete.
  */
-static const uint8_t *parse_headers(http_parser_t *p, const uint8_t *data, int len)
+static inline __attribute__((always_inline))
+const uint8_t *scan_headers(http_parser_t *p, const uint8_t *data, int len, int *close)
 {
     /* Append to header_buf, look for \r\n\r\n */
     int space = (int)sizeof(p->header_buf) - p->header_buf_len - 1;
@@ -111,6 +113,14 @@ static const uint8_t *parse_headers(http_parser_t *p, const uint8_t *data, int l
                     break;
                 }
             }
+        } else if (close && headers[i].name_len == 10 &&
+                   strncasecmp(headers[i].name, "connection", 10) == 0) {
+            for (size_t j = 0; j + 5 <= headers[i].value_len; j++) {
+                if (strncasecmp(headers[i].value + j, "close", 5) == 0) {
+                    *close = 1;
+                    break;
+                }
+            }
         }
     }
 
@@ -135,6 +145,20 @@ static const uint8_t *parse_headers(http_parser_t *p, const uint8_t *data, int l
     return data + consumed_from_data;
 }
 
+/* scan_headers with nothing more to look for, as every mode but sessions
+   parses... */
+static const uint8_t *parse_headers(http_parser_t *p, const uint8_t *data, int len)
+{
+    return scan_headers(p, data, len, NULL);
+}
+
+/* ...and as sessions do */
+static const uint8_t *parse_headers_close(http_parser_t *p, const uint8_t *data, int len,
+                                          int *close)
+{
+    return scan_headers(p, data, len, close);
+}
+
 /* Tally one completed response into the unbounded per-call class counters. */
 static inline void classify_status(http_parser_t *p, int sc)
 {
@@ -145,7 +169,11 @@ static inline void classify_status(http_parser_t *p, int sc)
     else                            p->cls_other++;
 }
 
-int http_parse_responses(http_parser_t *p, const uint8_t *data, int len)
+/* The parser proper. Only sessions need to know of a Connection: close, so it
+ * is built twice, close a constant in each: http_parse_responses, which every
+ * other mode calls, has it NULL and never looks. */
+static inline __attribute__((always_inline))
+int parse_responses(http_parser_t *p, const uint8_t *data, int len, int *close)
 {
     int completed = 0;
     p->completed_count = 0;
@@ -166,7 +194,9 @@ int http_parse_responses(http_parser_t *p, const uint8_t *data, int len)
 
         if (p->state == 0) {
             /* Scanning headers */
-            const uint8_t *body_start = parse_headers(p, ptr, (int)(end - ptr));
+            const uint8_t *body_start = close
+                ? parse_headers_close(p, ptr, (int)(end - ptr), close)
+                : parse_headers(p, ptr, (int)(end - ptr));
             if (!body_start) {
                 if (p->parse_error)
                     return -1;
@@ -308,4 +338,13 @@ next_response:
     }
 
     return completed;
+}
+int http_parse_responses(http_parser_t *p, const uint8_t *data, int len)
+{
+    return parse_responses(p, data, len, NULL);
+}
+
+int http_parse_responses_close(http_parser_t *p, const uint8_t *data, int len, int *close)
+{
+    return parse_responses(p, data, len, close);
 }

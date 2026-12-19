@@ -91,7 +91,19 @@ enum {
     CTL_BURST    = 1 << 7,  /* --skew-cost: send on every response, as without --rate,
                                while main reads the CPUs... */
     CTL_PACE     = 1 << 8,  /* ...then back to each connection's own schedule */
+    CTL_STEP     = 1 << 9,  /* --session-rate: sessions arrive at arr_rate_next from now */
 };
+
+/* --session-rate: the session a slot of conns holds. The slot is free when
+   left is 0. Its connection and the request it is on live in the slot's
+   gc_conn_t: due_ns is when that request was due, so its latency counts from
+   there, and rng_state draws its think times and placeholder values. */
+typedef struct sess_slot {
+    int     left;      /* responses the session still waits for */
+    int     close;     /* the server said Connection: close on this connection */
+    uint8_t retried;   /* the request in flight was sent again once already */
+    uint8_t first;     /* its first connection isn't up yet: the connect time counts */
+} sess_slot_t;
 
 /* --ramp-up with --rate: a connection free for the next due request. Stale
    entries (the connection closed since) are recognised by gen. */
@@ -265,6 +277,26 @@ typedef struct worker {
        (stats.paced_skipped), instead of sending every one it owes back to
        back. 0 keeps the catch-up. */
     int                       no_catch_up;
+
+    /* --session-rate (NULL/0 otherwise). Sessions arrive at arr_rate a second
+       on this thread, each taking a free slot of conns for its life, or being
+       dropped when there is none. A session's next request waits in pace_heap
+       until it is due. */
+    const sess_plan_t        *plan;
+    sess_slot_t              *sess;              /* each slot's session */
+    int                      *sess_free;         /* the free slots, a stack */
+    int                       sess_nfree;
+    double                    arr_rate;          /* sessions a second; 0 = none yet */
+    double                    arr_rate_next;     /* main's next, for CTL_STEP */
+    uint64_t                  arr_next_ns;       /* when the next one arrives */
+    uint64_t                  sess_rng;          /* arrivals, and what each session is */
+    uint64_t                  window_ns;         /* -d: a request due longer ago is silent */
+    unsigned                  addr_next;         /* --addr-span: the next connection's address */
+    sess_stats_t             *ss;                /* counters since the last snapshot... */
+    sess_stats_t             *ss_snap;           /* ...and as they were at it */
+    _Atomic int               sess_up;           /* session_loop is running: main's ctl
+                                                    bits set before would have been lost
+                                                    to worker_init's memset */
 } worker_t;
 
 /* Initialize worker (must be called from worker thread for SINGLE_ISSUER) */
@@ -285,10 +317,14 @@ void worker_init(worker_t *w, int id,
                  uint64_t slot_ns, uint64_t slot_base_ns, int spread_slots,
                  int skew_looks, int cost_heavy, int cost_total,
                  uint64_t seed, int seed_set, int no_catch_up,
+                 const sess_plan_t *plan,
                  volatile int *running);
 
 /* Main event loop — blocks until *running == 0 */
 void worker_loop(worker_t *w);
+
+/* --session-rate's event loop, in place of worker_loop */
+void session_loop(worker_t *w);
 
 /* Close every connection from the worker's own thread, after worker_loop */
 void worker_close_all(worker_t *w);

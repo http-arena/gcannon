@@ -42,5 +42,11 @@ typedef struct http_parser {
  * Parser state is updated in-place for partial responses across buffers. */
 int http_parse_responses(http_parser_t *p, const uint8_t *data, int len);
 
+/* The same, and sets *close when a response's headers say Connection: close
+ * (--session-rate: the server will close the connection after it). *close is
+ * the caller's, so it holds from the headers to the end of the body, however
+ * many calls apart. */
+int http_parse_responses_close(http_parser_t *p, const uint8_t *data, int len, int *close);
+
 /* Reset parser to initial state */
 void http_parser_reset(http_parser_t *p);
