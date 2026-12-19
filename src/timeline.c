@@ -20,39 +20,36 @@ void timeline_print_plan(const timeline_t *t)
                t->ramp_sec > 0 ? "" : ", opened when the window does");
 }
 
+/* With --idle the table has three more columns, after Active */
 void timeline_print_header(FILE *out, const int has_idle)
 {
+    fprintf(out, "  %7s  %8s", "Time", "Active");
     if (has_idle)
-        fprintf(out, "  %7s  %8s  %8s  %8s  %8s  %9s  %8s  %8s  %8s\n",
-                "Time", "Active", "Idle", "Opened", "Closed", "Req/s", "p50", "p99", "p99.9");
-    else
-        fprintf(out, "  %7s  %8s  %9s  %8s  %8s  %8s\n",
-                "Time", "Active", "Req/s", "p50", "p99", "p99.9");
+        fprintf(out, "  %8s  %8s  %8s", "Idle", "Opened", "Closed");
+    fprintf(out, "  %9s  %8s  %8s  %8s\n", "Req/s", "p50", "p99", "p99.9");
     fflush(out);
 }
 
 void timeline_print_row(FILE *out, const timeline_row_t *r, const int has_idle)
 {
-    char time[32], active[32], idle[32], opened[32], closed[32];
-    char rps[32], p50[32], p99[32], p999[32];
+    char time[32], active[32], rps[32], p50[32], p99[32], p999[32];
     snprintf(time, sizeof(time), "%.1fs", r->t);
     format_count(active, sizeof(active), r->open_active);
     format_count(rps, sizeof(rps), (uint64_t)r->rps);
     format_latency(p50,  sizeof(p50),  r->p50_us);
     format_latency(p99,  sizeof(p99),  r->p99_us);
     format_latency(p999, sizeof(p999), r->p999_us);
+    fprintf(out, "  %7s  %8s", time, active);
     if (has_idle) {
+        char idle[32], opened[32], closed[32];
         format_count(idle,   sizeof(idle),   r->open_idle);
         format_count(opened, sizeof(opened), r->opened);
         format_count(closed, sizeof(closed), r->closed);
-        fprintf(out, "  %7s  %8s  %8s  %8s  %8s  %9s  %8s  %8s  %8s",
-                time, active, idle, opened, closed, rps, p50, p99, p999);
-        if (r->failed)
-            fprintf(out, "   %lu failed", r->failed);
-    } else {
-        fprintf(out, "  %7s  %8s  %9s  %8s  %8s  %8s",
-                time, active, rps, p50, p99, p999);
+        fprintf(out, "  %8s  %8s  %8s", idle, opened, closed);
     }
+    fprintf(out, "  %9s  %8s  %8s  %8s", rps, p50, p99, p999);
+    if (has_idle && r->failed)
+        fprintf(out, "   %lu failed", r->failed);
     fprintf(out, "\n");
     fflush(out);
 }
