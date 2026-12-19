@@ -395,6 +395,19 @@ static int list_raw_dir(const char *dir, char ***out, int *count)
     return 0;
 }
 
+/* Whether a request's method is idempotent (RFC 9110 9.2.2), so a client may
+   send it again when the connection closes before any response */
+static int idempotent_method(const char *req, const int len)
+{
+    static const char *const methods[] = { "GET", "HEAD", "OPTIONS", "TRACE", "PUT", "DELETE" };
+    for (size_t i = 0; i < sizeof(methods) / sizeof(methods[0]); i++) {
+        const int n = (int)strlen(methods[i]);
+        if (len > n && memcmp(req, methods[i], n) == 0 && req[n] == ' ')
+            return 1;
+    }
+    return 0;
+}
+
 static int build_pipeline_from_raw(const char *raw, int raw_len,
                                    int pipeline_depth, request_tpl_t *tpl)
 {
@@ -1416,13 +1429,13 @@ static int count_items(const char *s)
     return n;
 }
 
-/* A weight: a positive number */
+/* A weight: a positive number, nothing (a space, a sign) before its digits */
 static int parse_weight(const char *s, double *w)
 {
     char *end;
     errno = 0;
     *w = strtod(s, &end);
-    return end == s || *end || errno || !(*w > 0) || *w > 1e12 ? -1 : 0;
+    return !isdigit((unsigned char)*s) || *end || errno || !(*w > 0) || *w > 1e12 ? -1 : 0;
 }
 
 /* Cut an item's ":<weight>" off (1 without one) */
@@ -1436,80 +1449,66 @@ static int split_weight(char *item, double *w)
     return parse_weight(colon + 1, w);
 }
 
-/* --session-rate "640,1590,2540": new sessions a second, a step each */
-static int parse_rates(const char *s, int *out)
+/* A comma-separated list, each item parsed into out by item(out, k, text):
+   how many there are, or -1 if one doesn't parse */
+static int parse_list(const char *s, int (*item)(void *out, int k, char *text), void *out)
 {
-    char *dup = strdup(s), *p = dup, *tok;
+    char *dup = strdup(s), *p = dup, *text;
     int n = 0;
-    while (dup && (tok = strsep(&p, ",")))
-        if (parse_count(tok, 10000000, &out[n++]) < 0) {
-            free(dup);
-            return -1;
-        }
+    if (!dup)
+        return -1;
+    while (n >= 0 && (text = strsep(&p, ",")))
+        n = item(out, n, text) < 0 ? -1 : n + 1;
     free(dup);
-    return dup ? n : -1;
+    return n;
 }
 
-/* --session-requests "1-9:20,25:15": a range of counts or one count, with a
-   weight each */
-static int parse_requests(const char *s, sess_requests_t *out)
+/* --session-rate's items: new sessions a second, a step each */
+static int rate_item(void *out, const int k, char *text)
 {
-    char *dup = strdup(s), *p = dup, *tok;
-    int n = 0;
-    while (dup && (tok = strsep(&p, ","))) {
-        sess_requests_t *r = &out[n++];
-        char *dash = strchr(tok, '-');
-        if (dash)
-            *dash = '\0';
-        if (split_weight(dash ? dash + 1 : tok, &r->weight) < 0 ||
-            parse_count(tok, 1000000000, &r->lo) < 0 ||
-            (dash && parse_count(dash + 1, 1000000000, &r->hi) < 0)) {
-            free(dup);
+    return parse_count(text, 10000000, &((int *)out)[k]);
+}
+
+/* --session-requests' items: a range of counts ("1-9:20") or one count
+   ("25:15"), with a weight */
+static int requests_item(void *out, const int k, char *text)
+{
+    sess_requests_t *r = &((sess_requests_t *)out)[k];
+    char *dash = strchr(text, '-');
+    if (dash)
+        *dash = '\0';
+    if (split_weight(dash ? dash + 1 : text, &r->weight) < 0 ||
+        parse_count(text, 1000000000, &r->lo) < 0 ||
+        (dash && parse_count(dash + 1, 1000000000, &r->hi) < 0))
+        return -1;
+    if (!dash)
+        r->hi = r->lo;
+    return r->hi < r->lo ? -1 : 0;
+}
+
+/* --session-think's items: the mean of an exponential gap ("250ms"), with a
+   weight ("10ms:50"); 0, with a unit or without, is no gap */
+static int think_item(void *out, const int k, char *text)
+{
+    sess_think_t *t = &((sess_think_t *)out)[k];
+    uint64_t us = 0;
+    char *end;
+    if (split_weight(text, &t->weight) < 0 || !isdigit((unsigned char)*text))
+        return -1;
+    if (strtod(text, &end) != 0) {
+        if (parse_latency(text, &us) < 0)
             return -1;
-        }
-        if (!dash)
-            r->hi = r->lo;
-        if (r->hi < r->lo) {
-            free(dup);
-            return -1;
-        }
+    } else if (*end && strcmp(end, "us") && strcmp(end, "ms") && strcmp(end, "s")) {
+        return -1;
     }
-    free(dup);
-    return dup ? n : -1;
+    t->mean_ns = us * 1000;
+    return 0;
 }
 
-/* --think "250ms", or "10ms:50,2s:50": the mean of an exponential gap, with a
-   weight each; 0 is no gap */
-static int parse_think(const char *s, sess_think_t *out)
+/* --session-mix's items: a template's weight */
+static int mix_item(void *out, const int k, char *text)
 {
-    char *dup = strdup(s), *p = dup, *tok;
-    int n = 0;
-    while (dup && (tok = strsep(&p, ","))) {
-        sess_think_t *t = &out[n++];
-        uint64_t us = 0;
-        if (split_weight(tok, &t->weight) < 0 ||
-            (strcmp(tok, "0") != 0 && parse_latency(tok, &us) < 0)) {
-            free(dup);
-            return -1;
-        }
-        t->mean_ns = us * 1000;
-    }
-    free(dup);
-    return dup ? n : -1;
-}
-
-/* --session-mix "80,15,4,1": a weight per template */
-static int parse_mix(const char *s, double *out)
-{
-    char *dup = strdup(s), *p = dup, *tok;
-    int n = 0;
-    while (dup && (tok = strsep(&p, ",")))
-        if (parse_weight(tok, &out[n++]) < 0) {
-            free(dup);
-            return -1;
-        }
-    free(dup);
-    return dup ? n : -1;
+    return parse_weight(text, &((double *)out)[k]);
 }
 
 /* A zeroed worker_stats_t, with per-template histograms if there are several */
@@ -1550,27 +1549,30 @@ typedef struct sess_run {
     sess_acc_t         piece;        /* the workers' copies at a cut, summed */
     sess_acc_t         row;          /* since the timeline's last row */
     sess_acc_t         win;          /* since the window opened */
-    worker_stats_t    *a, *b;        /* win.s takes turns between these, so the best
-                                        window passed is kept */
+    worker_stats_t    *a, *b;        /* win.s takes turns between these, so the
+                                        window the results describe is kept */
     int                in_window;
-    int                rows;         /* the next row is due at (rows + 1) * SESS_ROW_MS */
-    long               row_ms;       /* when the last one was cut */
+    long               row_ms;       /* when the timeline's last row was cut */
     int                step;         /* the step running, 1-based */
     sess_result_t     *res;
 } sess_run_t;
 
 /* Every worker copies its figures out and starts them again (CTL_SNAPSHOT |
    CTL_RESET), as --ramp-up's timeline does. The copies, summed, go to the
-   timeline's row, and to the window while one is open. */
-static void sess_cut(sess_run_t *r)
+   timeline's row, and to the window while one is open. -1 when Ctrl-C cut it
+   short: a worker that stopped first copied nothing, and its last copy would
+   count twice. */
+static int sess_cut(sess_run_t *r)
 {
     ctl_all(r->ctxs, r->num_threads, CTL_SNAPSHOT | CTL_RESET);
+    if (!g_running)
+        return -1;
     stats_clear(r->piece.s);
     memset(r->piece.ss, 0, sizeof(*r->piece.ss));
     for (int i = 0; i < r->num_threads; i++) {
         const worker_t *w = &r->ctxs[i].worker;
         stats_merge(r->piece.s, w->snap);
-        sess_stats_merge(r->piece.ss, w->ss_snap, 0);
+        sess_stats_merge(r->piece.ss, w->sess_snap, 0);
     }
     stats_merge(r->row.s, r->piece.s);
     sess_stats_merge(r->row.ss, r->piece.ss, 1);
@@ -1578,13 +1580,15 @@ static void sess_cut(sess_run_t *r)
         stats_merge(r->win.s, r->piece.s);
         sess_stats_merge(r->win.ss, r->piece.ss, 1);
     }
+    return 0;
 }
 
 /* A line of the timeline, on stderr: what the interval since the last
    brought */
 static void sess_row(sess_run_t *r)
 {
-    sess_cut(r);
+    if (sess_cut(r) < 0)
+        return;
     const long now = ms_since(&r->t0);
     const sess_row_t row = {
         .t         = now / 1000.0,
@@ -1610,7 +1614,6 @@ static void sess_row(sess_run_t *r)
     stats_clear(r->row.s);
     memset(r->row.ss, 0, sizeof(*r->row.ss));
     r->row_ms = now;
-    r->rows++;
 }
 
 /* Run until until_ms from the first step's start, cutting a row of the
@@ -1618,7 +1621,7 @@ static void sess_row(sess_run_t *r)
 static int sess_wait(sess_run_t *r, const long until_ms)
 {
     while (g_running) {
-        const long row_at = (long)(r->rows + 1) * SESS_ROW_MS;
+        const long row_at = (long)(r->res->num_rows + 1) * SESS_ROW_MS;
         const long to = row_at < until_ms ? row_at : until_ms;
         sleep_running(to - ms_since(&r->t0));
         if (!g_running)
@@ -1646,7 +1649,6 @@ static sess_step_t sess_evaluate(const sess_run_t *r, const worker_stats_t *s,
         .completed       = ss->completed,
         .failed          = ss->failed,
         .open            = ss->open,
-        .open_max        = ss->open_max,
         .silent          = ss->silent,
         .requests        = s->requests,
         .responses       = s->responses,
@@ -1662,7 +1664,6 @@ static sess_step_t sess_evaluate(const sess_run_t *r, const worker_stats_t *s,
         .retried         = ss->retried,
         .connect_errors  = s->connect_errors,
         .read_errors     = s->read_errors,
-        .timeouts        = s->timeouts,
         .status_2xx      = s->status_2xx,
         .status_3xx      = s->status_3xx,
         .status_4xx      = s->status_4xx,
@@ -1708,7 +1709,7 @@ static worker_stats_t *run_sessions(sess_run_t *r)
 {
     const sess_plan_t *p = r->plan;
     sess_result_t *res = r->res;
-    worker_stats_t *cur = r->a, *best = NULL;
+    worker_stats_t *cur = r->a, *best = NULL, *last = NULL;
     int cap = 0;
     res->plan = p;
     res->best = -1;
@@ -1736,7 +1737,8 @@ static worker_stats_t *run_sessions(sess_run_t *r)
         int passed = 0;
         ramp_verdict_t failed = RAMP_OK;
         for (int t = 0; t < p->tries && !passed; t++) {
-            sess_cut(r);   /* the window opens */
+            if (sess_cut(r) < 0)   /* the window opens */
+                goto out;
             r->win.s = cur;
             stats_clear(cur);
             memset(r->win.ss, 0, sizeof(*r->win.ss));
@@ -1746,7 +1748,8 @@ static worker_stats_t *run_sessions(sess_run_t *r)
             fprintf(stderr, "gcannon: step %d window open, %d sessions/s\n", r->step, rate);
             if (sess_wait(r, ms_since(&r->t0) + p->window_sec * 1000L) < 0)
                 goto out;   /* a window cut short says nothing */
-            sess_cut(r);   /* ...and closes when the last worker has copied its figures */
+            if (sess_cut(r) < 0)   /* ...and closes when the last worker has copied out */
+                goto out;
             r->in_window = 0;
             fprintf(stderr, "gcannon: step %d window closed\n", r->step);
             struct timespec closed = opened;
@@ -1773,13 +1776,15 @@ static worker_stats_t *run_sessions(sess_run_t *r)
             passed = st.verdict == RAMP_OK;
             sess_print_step(r->out, &st, p->p99_us, !passed && t + 1 < p->tries);
             if (passed) {
-                /* best keeps it; the windows after it go to the other buffer */
                 res->best = res->num_steps - 1;
                 best = cur;
-                cur = cur == r->a ? r->b : r->a;
             } else {
                 failed = st.verdict;
             }
+            /* The next window fills the buffer the results don't need: they
+               are the window that passed, or until one has, the last */
+            last = cur;
+            cur = (best ? best : last) == r->a ? r->b : r->a;
         }
         if (!passed) {
             res->stop = failed;
@@ -1791,7 +1796,7 @@ out:
     /* The rest of the last interval, unless Ctrl-C cut it */
     if (g_running && ms_since(&r->t0) - r->row_ms > 200)
         sess_row(r);
-    return best ? best : (res->num_steps ? cur : NULL);
+    return best ? best : last;
 }
 
 /* ── main ──────────────────────────────────────────────────────────── */
@@ -1839,9 +1844,10 @@ int main(int argc, char **argv)
     int no_catch_up = 0;                        /* --no-catch-up: a late connection skips what it missed */
     const char *sess_rates = NULL;              /* --session-rate, as given... */
     const char *sess_requests = NULL;           /* --session-requests */
-    const char *sess_think = NULL;              /* --think */
+    const char *sess_think = NULL;              /* --session-think */
     const char *sess_mix = NULL;                /* --session-mix */
     int connect_limit_set = 0;
+    int warmup_max_set = 0;
 
     /* Parse CLI args */
     for (int i = 1; i < argc; i++) {
@@ -1908,12 +1914,13 @@ int main(int argc, char **argv)
             sess_rates = argv[++i];
         } else if (strcmp(argv[i], "--session-requests") == 0 && i + 1 < argc) {
             sess_requests = argv[++i];
-        } else if (strcmp(argv[i], "--think") == 0 && i + 1 < argc) {
+        } else if (strcmp(argv[i], "--session-think") == 0 && i + 1 < argc) {
             sess_think = argv[++i];
         } else if (strcmp(argv[i], "--session-mix") == 0 && i + 1 < argc) {
             sess_mix = argv[++i];
         } else if (strcmp(argv[i], "--warmup-max") == 0 && i + 1 < argc) {
             warmup_max_sec = parse_duration(argv[++i]);
+            warmup_max_set = 1;
         } else if (strcmp(argv[i], "--settle") == 0 && i + 1 < argc) {
             settle_sec = parse_duration(argv[++i]);
         } else if (strcmp(argv[i], "--ramp-p99") == 0 && i + 1 < argc) {
@@ -2003,7 +2010,7 @@ int main(int argc, char **argv)
                             "[--skew <n>%%|--skew-keep <n> [--skew-active <n> [--skew-cost]] "
                             "[--skew-settle <duration>] [--skew-cpus <list>]] "
                             "[--session-rate <r1,r2,...> --session-requests <n|lo-hi:w,...> "
-                            "[--think <dur|dur:w,...>] [--session-mix <w1,w2,...>]] "
+                            "[--session-think <dur|dur:w,...>] [--session-mix <w1,w2,...>]] "
                             "[--version]\n");
             return 1;
         }
@@ -2060,7 +2067,13 @@ int main(int argc, char **argv)
     const int sess_on = sess_rates != NULL;
     if (!sess_on && (sess_requests || sess_think || sess_mix)) {
         fprintf(stderr, "Error: %s needs --session-rate\n",
-                sess_requests ? "--session-requests" : sess_think ? "--think" : "--session-mix");
+                sess_requests ? "--session-requests" : sess_think ? "--session-think"
+                                                                  : "--session-mix");
+        return 1;
+    }
+    if (ramp.p99_us >= TIER2_MAX_US) {
+        fprintf(stderr, "Error: --ramp-p99 must be under %ds, the top of the "
+                        "latency histogram\n", TIER2_MAX_US / 1000000);
         return 1;
     }
     sess_plan_t sess_plan = {0};
@@ -2073,11 +2086,8 @@ int main(int argc, char **argv)
                           : ws_mode ? "--ws" : idle_set ? "--idle" : ramp_up_set ? "--ramp-up"
                           : ramp_start_set ? "--ramp" : ramp_step_set ? "--ramp-step"
                           : skew_pct > 0 ? "--skew" : skew_keep > 0 ? "--skew-keep"
-                          : skew_active ? "--skew-active" : skew_cost ? "--skew-cost"
-                          : skew_settle_set ? "--skew-settle" : skew_cpus ? "--skew-cpus"
-                          : tui_mode ? "--tui" : raw_dir ? "--raw-dir"
-                          : connect_limit_set ? "--connect-limit"
-                          : no_catch_up ? "--no-catch-up" : NULL;
+                          : tui_mode ? "--tui" : connect_limit_set ? "--connect-limit"
+                          : warmup_max_set ? "--warmup-max" : NULL;
         if (other) {
             fprintf(stderr, "Error: --session-rate cannot be combined with %s\n", other);
             return 1;
@@ -2099,12 +2109,12 @@ int main(int argc, char **argv)
             fprintf(stderr, "Error: out of memory\n");
             return 1;
         }
-        if ((sess_plan.num_rates = parse_rates(sess_rates, sess_rate_list)) < 0) {
+        if ((sess_plan.num_rates = parse_list(sess_rates, rate_item, sess_rate_list)) < 0) {
             fprintf(stderr, "Error: --session-rate takes new sessions a second for each step, "
                             "comma-separated, like 640,1590,2540 (got '%s')\n", sess_rates);
             return 1;
         }
-        if ((sess_plan.num_req = parse_requests(sess_requests, sess_req)) < 0) {
+        if ((sess_plan.num_req = parse_list(sess_requests, requests_item, sess_req)) < 0) {
             fprintf(stderr, "Error: --session-requests takes counts and ranges with weights, "
                             "like 1-9:20,25:15,26-99:25 (got '%s')\n", sess_requests);
             return 1;
@@ -2112,14 +2122,10 @@ int main(int argc, char **argv)
         if (!sess_think) {
             sess_th[0] = (sess_think_t){ .mean_ns = 0, .weight = 1 };
             sess_plan.num_think = 1;
-        } else if ((sess_plan.num_think = parse_think(sess_think, sess_th)) < 0) {
-            fprintf(stderr, "Error: --think takes a mean time with its unit, like 250ms, or 0, "
-                            "or several with weights, like 10ms:50,2s:50 (got '%s')\n", sess_think);
-            return 1;
-        }
-        if (ramp.p99_us >= TIER2_MAX_US) {
-            fprintf(stderr, "Error: --ramp-p99 must be under %ds, the top of the "
-                            "latency histogram\n", TIER2_MAX_US / 1000000);
+        } else if ((sess_plan.num_think = parse_list(sess_think, think_item, sess_th)) < 0) {
+            fprintf(stderr, "Error: --session-think takes a mean time with its unit, like 250ms, "
+                            "or 0, or several with weights, like 10ms:50,2s:50 (got '%s')\n",
+                    sess_think);
             return 1;
         }
         /* Each list's running shares, which the workers draw from */
@@ -2260,11 +2266,6 @@ int main(int argc, char **argv)
        that the connections of any step spread evenly over the interval (worker.c,
        conn_start_requests). --tui's progress bar counts down one fixed duration. */
     if (ramp.p99_us) {
-        if (ramp.p99_us >= TIER2_MAX_US) {
-            fprintf(stderr, "Error: --ramp-p99 must be under %ds, the top of the "
-                            "latency histogram\n", TIER2_MAX_US / 1000000);
-            return 1;
-        }
         if (tui_mode) {
             fprintf(stderr, "Error: --ramp-p99 cannot be combined with --tui\n");
             return 1;
@@ -2469,6 +2470,7 @@ int main(int argc, char **argv)
             }
 
             build_pipeline_from_raw(raw, raw_len, pipeline_depth, tpl);
+            tpl->idempotent = idempotent_method(raw, raw_len);
             num_templates++;
             free(raw);
         }
@@ -2489,17 +2491,21 @@ int main(int argc, char **argv)
         templates[0].pipeline_buf = pipeline_buf;
         templates[0].request_len  = request_len;
         templates[0].pipeline_len = request_len * pipeline_depth;
+        templates[0].idempotent   = 1;   /* a GET */
+    }
+
+    /* Each template's latency histogram is ~234 KB per thread, and past
+       MAX_TRACKED_TEMPLATES nothing is reported per template anyway */
+    if (per_tpl_latency && num_templates > MAX_TRACKED_TEMPLATES) {
+        fprintf(stderr, "Error: per-template latency takes at most %d templates (got %d): "
+                        "each keeps a latency histogram of its own\n",
+                MAX_TRACKED_TEMPLATES, num_templates);
+        return 1;
     }
 
     /* --session-rate: each session draws its template by --session-mix's
        weights (even without it), and each template's latency is reported */
     if (sess_on) {
-        if (num_templates > MAX_TRACKED_TEMPLATES) {
-            fprintf(stderr, "Error: --session-rate takes at most %d templates (got %d): each "
-                            "keeps a latency histogram of its own\n",
-                    MAX_TRACKED_TEMPLATES, num_templates);
-            return 1;
-        }
         sess_mix_w = calloc(sess_mix ? count_items(sess_mix) : num_templates, sizeof(double));
         sess_mix_cum = calloc(num_templates, sizeof(double));
         if (!sess_mix_w || !sess_mix_cum) {
@@ -2510,7 +2516,7 @@ int main(int argc, char **argv)
         if (!sess_mix) {
             for (int i = 0; i < n; i++)
                 sess_mix_w[i] = 1;
-        } else if ((n = parse_mix(sess_mix, sess_mix_w)) < 0) {
+        } else if ((n = parse_list(sess_mix, mix_item, sess_mix_w)) < 0) {
             fprintf(stderr, "Error: --session-mix takes a weight for each template, like "
                             "80,15,4,1 (got '%s')\n", sess_mix);
             return 1;
@@ -2525,15 +2531,6 @@ int main(int argc, char **argv)
         sess_plan.mix     = sess_mix_w;
         sess_plan.mix_cum = sess_mix_cum;
         sess_plan.num_mix = n;
-    }
-
-    /* Each template's latency histogram is ~234 KB per thread, and past
-       MAX_TRACKED_TEMPLATES nothing is reported per template anyway */
-    if (per_tpl_latency && num_templates > MAX_TRACKED_TEMPLATES) {
-        fprintf(stderr, "Error: --per-tpl-latency takes at most %d templates (got %d): "
-                        "each keeps a latency histogram of its own\n",
-                MAX_TRACKED_TEMPLATES, num_templates);
-        return 1;
     }
 
     if (skew_cost && num_templates != 2) {
@@ -2629,8 +2626,9 @@ int main(int argc, char **argv)
         if (num_templates > 1)
             printf("  Templates: %d\n", num_templates);
         printf("  Expected:  %d\n", expected_status);
-        printf("  Duration:  %ds%s\n", duration_sec, ramp.p99_us || sess_on ? " per step"
-                                                  : skew_on ? " each, even then skewed" : "");
+        if (!sess_on)   /* the Sessions line has the windows */
+            printf("  Duration:  %ds%s\n", duration_sec, ramp.p99_us ? " per step"
+                                                      : skew_on ? " each, even then skewed" : "");
         if (addr_span > 1) {
             char first[INET_ADDRSTRLEN], last[INET_ADDRSTRLEN];
             inet_ntop(AF_INET, &addrs[0].sin_addr, first, sizeof(first));
@@ -2751,32 +2749,36 @@ int main(int argc, char **argv)
                            .cost = skew_cost };
     sess_result_t sess_res = {0};
 
-    if (sess_on) {
-        /* The windows' stats land in total or alt, in turns; the step table
-           goes to stdout, or to stderr beside --json's */
-        worker_stats_t *alt = stats_new(num_templates);
-        sess_stats_t *ss[3];
-        for (int i = 0; i < 3; i++)
-            if (!(ss[i] = calloc(1, sizeof(sess_stats_t)))) {
+    if (ramp.p99_us || sess_on) {
+        /* Each window's merged stats land in total or alt, in turns; the step
+           table goes to stdout, or to stderr beside --json's */
+        worker_stats_t *alt = stats_new(total.num_tpl_latency);
+        FILE *out = json_mode ? stderr : stdout;
+        const worker_stats_t *shown;
+        if (sess_on) {
+            sess_stats_t *ss = calloc(3, sizeof(*ss));
+            if (!ss) {
                 fprintf(stderr, "Error: out of memory\n");
                 return 1;
             }
-        sess_run_t run = {
-            .ctxs = ctxs, .num_threads = num_threads, .num_templates = num_templates,
-            .plan = &sess_plan, .out = json_mode ? stderr : stdout,
-            .piece = { stats_new(num_templates), ss[0] },
-            .row   = { stats_new(num_templates), ss[1] },
-            .win   = { &total, ss[2] },
-            .a = &total, .b = alt, .res = &sess_res,
-        };
-        const worker_stats_t *shown = run_sessions(&run);
+            sess_run_t run = {
+                .ctxs = ctxs, .num_threads = num_threads, .num_templates = num_templates,
+                .plan = &sess_plan, .out = out,
+                .piece = { stats_new(total.num_tpl_latency), &ss[0] },
+                .row   = { stats_new(total.num_tpl_latency), &ss[1] },
+                .win   = { &total, &ss[2] },
+                .a = &total, .b = alt, .res = &sess_res,
+            };
+            shown = run_sessions(&run);
+            stats_free(run.piece.s);
+            stats_free(run.row.s);
+            free(ss);
+        } else {
+            shown = run_ramp(ctxs, num_threads, &ramp, out, &total, alt, &ramp_res);
+        }
         if (shown && shown != &total)
             stats_copy(&total, shown);
         stats_free(alt);
-        stats_free(run.piece.s);
-        stats_free(run.row.s);
-        for (int i = 0; i < 3; i++)
-            free(ss[i]);
 
         g_running = 0;
         for (int i = 0; i < num_threads; i++) {
@@ -2801,56 +2803,20 @@ int main(int argc, char **argv)
             free(addrs);
             return 130;
         }
-        /* The results are the last window that passed, or else the last one */
-        elapsed = sess_res.steps[sess_res.best >= 0 ? sess_res.best
-                                                    : sess_res.num_steps - 1].elapsed_sec;
-        goto report;
-    }
-
-    if (ramp.p99_us) {
-        /* Each window's merged stats land in total or alt, in turns */
-        worker_stats_t *alt = calloc(1, sizeof(*alt));
-        if (alt && total.tpl_latency) {
-            alt->tpl_latency = calloc(num_templates, sizeof(latency_hist_t));
-            alt->num_tpl_latency = num_templates;
+        if (sess_on) {
+            /* The results are the window that passed last, or else the last one */
+            elapsed = sess_res.steps[sess_res.best >= 0 ? sess_res.best
+                                                        : sess_res.num_steps - 1].elapsed_sec;
+        } else {
+            /* The results are the last step that passed, or else the last one */
+            const ramp_step_t *st = &ramp_res.steps[ramp_res.best >= 0 ? ramp_res.best
+                                                                         : ramp_res.num_steps - 1];
+            elapsed = st->elapsed_sec;
+            report_conns = st->connections;
+            /* With --rate every connection keeps its pace, so a step of n
+               connections was offered n/c of the rate */
+            report_rate = rate * st->connections / num_connections;
         }
-        if (!alt || (total.tpl_latency && !alt->tpl_latency)) {
-            fprintf(stderr, "Error: out of memory\n");
-            return 1;
-        }
-        /* The step table goes to stdout, or to stderr beside --json's */
-        const worker_stats_t *shown = run_ramp(ctxs, num_threads, &ramp,
-                                               json_mode ? stderr : stdout,
-                                               &total, alt, &ramp_res);
-        if (shown && shown != &total)
-            stats_copy(&total, shown);
-        free(alt->tpl_latency);
-        free(alt);
-
-        g_running = 0;
-        for (int i = 0; i < num_threads; i++) {
-            pthread_join(threads[i], NULL);
-            worker_destroy(&ctxs[i].worker);
-        }
-        if (!shown) {
-            fprintf(stderr, "Interrupted before the first step was measured; "
-                            "nothing to report\n");
-            free(total.tpl_latency);
-            for (int i = 0; i < num_templates; i++)
-                free_template(&templates[i]);
-            free(templates);
-            free(ctxs);
-            free(threads);
-            return 130;
-        }
-        /* The results are the last step that passed, or else the last one */
-        const ramp_step_t *st = &ramp_res.steps[ramp_res.best >= 0 ? ramp_res.best
-                                                                     : ramp_res.num_steps - 1];
-        elapsed = st->elapsed_sec;
-        report_conns = st->connections;
-        /* With --rate every connection keeps its pace, so a step of n
-           connections was offered n/c of the rate */
-        report_rate = rate * st->connections / num_connections;
         goto report;
     }
 

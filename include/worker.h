@@ -40,6 +40,8 @@ typedef struct {
     int   pipeline_len;   /* pipeline_depth * request_len */
     placeholder_t *ph;    /* its {RAND} and {SEQ} placeholders, in byte order... */
     int   num_ph;         /* ...and how many: 0 = sent as it is, never copied */
+    int   idempotent;     /* its method is GET, HEAD, OPTIONS, TRACE, PUT or DELETE:
+                             --session-rate may send it again (RFC 9112 9.3.1) */
 } request_tpl_t;
 
 typedef struct gc_conn {
@@ -282,7 +284,7 @@ typedef struct worker {
        on this thread, each taking a free slot of conns for its life, or being
        dropped when there is none. A session's next request waits in pace_heap
        until it is due. */
-    const sess_plan_t        *plan;
+    const sess_plan_t        *sess_plan;
     sess_slot_t              *sess;              /* each slot's session */
     int                      *sess_free;         /* the free slots, a stack */
     int                       sess_nfree;
@@ -292,8 +294,8 @@ typedef struct worker {
     uint64_t                  sess_rng;          /* arrivals, and what each session is */
     uint64_t                  window_ns;         /* -d: a request due longer ago is silent */
     unsigned                  addr_next;         /* --addr-span: the next connection's address */
-    sess_stats_t             *ss;                /* counters since the last snapshot... */
-    sess_stats_t             *ss_snap;           /* ...and as they were at it */
+    sess_stats_t             *sess_stats;        /* counters since the last snapshot... */
+    sess_stats_t             *sess_snap;         /* ...and as they were at it */
     _Atomic int               sess_up;           /* session_loop is running: main's ctl
                                                     bits set before would have been lost
                                                     to worker_init's memset */

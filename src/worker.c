@@ -528,6 +528,26 @@ static int create_connect_socket(int linger_rst)
     return fd;
 }
 
+/* A connection's fresh start, its socket open: nothing in flight or parsed,
+   and the connect to dst submitted */
+static inline void conn_dial(worker_t *w, gc_conn_t *c, const int conn_idx,
+                             const struct sockaddr_in *dst)
+{
+    c->pipeline_inflight = 0;
+    c->send_inflight = 0;
+    c->send_total = 0;
+    c->send_done = 0;
+    c->send_time_head = 0;
+    c->send_time_tail = 0;
+    c->requests_sent = 0;
+    c->responses_recv = 0;
+    http_parser_reset(&c->parser);
+    ws_parser_reset(&c->ws_parser);
+    struct io_uring_sqe *sqe = sqe_get(&w->ring);
+    io_uring_prep_connect(sqe, c->fd, (const struct sockaddr *)dst, sizeof(*dst));
+    io_uring_sqe_set_data64(sqe, PACK_UD(UD_CONNECT, c->gen, conn_idx));
+}
+
 /* Returns 1 when a connect was submitted (a UD_CONNECT completion will follow) */
 static int start_connect(worker_t *w, const int conn_idx)
 {
@@ -576,24 +596,10 @@ static int start_connect(worker_t *w, const int conn_idx)
     /* Past MAX_TRACKED_TEMPLATES templates nothing is reported per template,
        so every connection counts into the one slot left over */
     c->stat_idx = w->num_templates <= MAX_TRACKED_TEMPLATES ? c->tpl_idx : MAX_TRACKED_TEMPLATES;
-    c->pipeline_inflight = 0;
-    c->send_inflight = 0;
-    c->send_total = 0;
-    c->send_done = 0;
-    c->send_time_head = 0;
-    c->send_time_tail = 0;
-    c->requests_sent = 0;
-    c->responses_recv = 0;
-    http_parser_reset(&c->parser);
-    ws_parser_reset(&c->ws_parser);
 
     /* --addr-span: one source address can hold only ~64K connections to one
        destination, so a large fleet is spread over consecutive addresses */
-    const struct sockaddr_in *dst =
-        &w->server_addrs[(w->conn_offset + conn_idx) % w->num_addrs];
-    struct io_uring_sqe *sqe = sqe_get(&w->ring);
-    io_uring_prep_connect(sqe, fd, (const struct sockaddr *)dst, sizeof(*dst));
-    io_uring_sqe_set_data64(sqe, PACK_UD(UD_CONNECT, c->gen, conn_idx));
+    conn_dial(w, c, conn_idx, &w->server_addrs[(w->conn_offset + conn_idx) % w->num_addrs]);
     return 1;
 }
 
@@ -702,14 +708,14 @@ static void skew_lost(worker_t *w, const int conn_idx)
    it failed */
 static void sess_init(worker_t *w, const sess_plan_t *plan);
 static void sess_ready(worker_t *w, gc_conn_t *c, int idx);
-static void sess_lost(worker_t *w, int idx);
+static void sess_lost(worker_t *w, int idx, int read_error);
 
 static void reconnect(worker_t *w, const int conn_idx)
 {
     /* A session decides for itself what its connection's end means; the TLS
        handshake's failures reach it here */
     if (__builtin_expect(w->sess != NULL, 0)) {
-        sess_lost(w, conn_idx);
+        sess_lost(w, conn_idx, 0);
         return;
     }
     if (__builtin_expect(conn_idx >= w->num_active, 0)) {
@@ -1178,6 +1184,43 @@ static inline int ktls_read_error(const int res)
     }
 }
 
+/* kTLS, for idle_recv and sess_recv (worker_loop has its own): the record a
+   receive brought. 1: application data, at *buf and *len. 0: a session
+   ticket, dropped (the buffer is back, the recv armed again). The connection
+   is over, the buffer back: -1 at the end of the stream or a close_notify,
+   -2 on any other alert or a malformed completion, a read error, counted. */
+static int ktls_data(worker_t *w, const int conn_idx, const struct io_uring_cqe *cqe,
+                     const uint8_t **buf, int *len)
+{
+    const uint16_t bid = (uint16_t)(cqe->flags >> IORING_CQE_BUFFER_SHIFT);
+    uint32_t plen = 0;
+    const int type = ktls_recvmsg_record(w->buf_slab + (size_t)bid * w->recv_buf_size,
+                                         cqe->res, &w->recv_msg, buf, &plen);
+    *len = (int)plen;
+    if (type == KTLS_RECORD_HANDSHAKE) {
+        return_buffer(w, bid);
+        if (!(cqe->flags & IORING_CQE_F_MORE)) arm_recv_multishot(w, conn_idx);
+        return 0;
+    }
+    if (type >= 0 && *len > 0 && (type == KTLS_RECORD_DATA || type == 0))
+        return 1;
+    const int orderly = type >= 0 &&
+        (*len == 0 || (type == KTLS_RECORD_ALERT && *len >= 2 && (*buf)[1] == 0));
+    if (!orderly) {
+        char why[64];
+        if (type == KTLS_RECORD_ALERT && *len >= 2)
+            snprintf(why, sizeof(why), "the server sent alert %d", (*buf)[1]);
+        else if (type < 0)
+            snprintf(why, sizeof(why), "malformed recvmsg completion");
+        else
+            snprintf(why, sizeof(why), "unexpected record type %d", type);
+        tls_report("read", why);
+        count_read_error(w, conn_idx);
+    }
+    return_buffer(w, bid);
+    return orderly ? -1 : -2;
+}
+
 /* Zero the stats as a window opens. WebSocket upgrades happen before it, so
    their counts are kept for the results. */
 static void stats_window_reset(worker_t *w)
@@ -1440,8 +1483,8 @@ static int draw_template(const sess_plan_t *p, uint64_t *s)
     return i;
 }
 
-/* A think time: an entry of --think by weight, then an exponential gap with
-   its mean */
+/* A think time: an entry of --session-think by weight, then an exponential
+   gap with its mean */
 static uint64_t draw_think(const sess_plan_t *p, uint64_t *s)
 {
     const double u = draw_unit(s);
@@ -1454,15 +1497,15 @@ static uint64_t draw_think(const sess_plan_t *p, uint64_t *s)
 /* Every slot free, and nothing arriving until main's first CTL_STEP */
 static void sess_init(worker_t *w, const sess_plan_t *plan)
 {
-    w->plan      = plan;
-    w->window_ns = (uint64_t)plan->window_sec * 1000000000ULL;
-    w->sess      = calloc(w->num_conns, sizeof(*w->sess));
-    w->sess_free = malloc((size_t)w->num_conns * sizeof(*w->sess_free));
-    w->ss        = calloc(1, sizeof(*w->ss));
-    w->ss_snap   = calloc(1, sizeof(*w->ss_snap));
-    w->pace_cap  = w->num_conns + 64;   /* a session waits on one request at most */
-    w->pace_heap = malloc((size_t)w->pace_cap * sizeof(*w->pace_heap));
-    if (!w->sess || !w->sess_free || !w->ss || !w->ss_snap || !w->pace_heap) {
+    w->sess_plan  = plan;
+    w->window_ns  = (uint64_t)plan->window_sec * 1000000000ULL;
+    w->sess       = calloc(w->num_conns, sizeof(*w->sess));
+    w->sess_free  = malloc((size_t)w->num_conns * sizeof(*w->sess_free));
+    w->sess_stats = calloc(1, sizeof(*w->sess_stats));
+    w->sess_snap  = calloc(1, sizeof(*w->sess_snap));
+    w->pace_cap   = w->num_conns + 64;   /* a session waits on one request at most */
+    w->pace_heap  = malloc((size_t)w->pace_cap * sizeof(*w->pace_heap));
+    if (!w->sess || !w->sess_free || !w->sess_stats || !w->sess_snap || !w->pace_heap) {
         fprintf(stderr, "[w%d] session slots: out of memory\n", w->id);
         exit(1);
     }
@@ -1489,7 +1532,7 @@ static void sess_end(worker_t *w, const int idx)
         c->gen++;   /* what is still in flight for it is stale */
     }
     w->sess[idx].left = 0;
-    w->ss->open--;
+    w->sess_stats->open--;
     w->sess_free[w->sess_nfree++] = idx;
 }
 
@@ -1502,29 +1545,16 @@ static void sess_connect(worker_t *w, const int idx)
     const int fd = create_connect_socket(0);
     if (fd < 0) {
         w->stats.connect_errors++;
-        w->ss->failed++;
+        w->sess_stats->failed++;
         sess_end(w, idx);
         return;
     }
     c->fd = fd;
     c->gen++;
     c->state = CONN_CONNECTING;
-    c->pipeline_inflight = 0;
-    c->send_inflight = 0;
-    c->send_total = 0;
-    c->send_done = 0;
-    c->send_time_head = 0;
-    c->send_time_tail = 0;
-    c->requests_sent = 0;
-    c->responses_recv = 0;
     c->pace_pending = 0;
-    http_parser_reset(&c->parser);
     w->sess[idx].close = 0;
-
-    const struct sockaddr_in *dst = &w->server_addrs[w->addr_next++ % w->num_addrs];
-    struct io_uring_sqe *sqe = sqe_get(&w->ring);
-    io_uring_prep_connect(sqe, fd, (const struct sockaddr *)dst, sizeof(*dst));
-    io_uring_sqe_set_data64(sqe, PACK_UD(UD_CONNECT, c->gen, idx));
+    conn_dial(w, c, idx, &w->server_addrs[w->addr_next++ % w->num_addrs]);
 }
 
 /* Send the session's request, its latency counted from when it was due. One
@@ -1545,13 +1575,13 @@ static void sess_send(worker_t *w, gc_conn_t *c, const int idx)
    dropped. */
 static void sess_arrive(worker_t *w, const uint64_t at)
 {
-    const int n = draw_requests(w->plan, &w->sess_rng);
-    const int tpl = draw_template(w->plan, &w->sess_rng);
+    const int n = draw_requests(w->sess_plan, &w->sess_rng);
+    const int tpl = draw_template(w->sess_plan, &w->sess_rng);
     /* scrambled: the thread's own state would replay its next draws */
     const uint64_t rng = splitmix64(xorshift64(&w->sess_rng));
-    w->ss->arrivals++;
+    w->sess_stats->arrivals++;
     if (!w->sess_nfree) {
-        w->ss->dropped++;
+        w->sess_stats->dropped++;
         return;
     }
     const int idx = w->sess_free[--w->sess_nfree];
@@ -1564,8 +1594,7 @@ static void sess_arrive(worker_t *w, const uint64_t at)
     c->stat_idx = tpl;   /* at most MAX_TRACKED_TEMPLATES (main.c) */
     c->rng_state = rng ? rng : 1;   /* its think times and placeholder values */
     c->due_ns = at;
-    if (++w->ss->open > w->ss->open_max)
-        w->ss->open_max = w->ss->open;
+    w->sess_stats->open++;
     sess_connect(w, idx);
 }
 
@@ -1582,6 +1611,16 @@ static void sess_due(worker_t *w, const int idx)
     sess_connect(w, idx);
 }
 
+/* Send the session's request again, once, on a new connection, its latency
+   still counted from when it was due */
+static void sess_retry(worker_t *w, const int idx)
+{
+    w->sess[idx].retried = 1;
+    w->sess_stats->retried++;
+    w->stats.reconnects++;
+    sess_connect(w, idx);
+}
+
 /* The connection is up (and over https keyed): receive, and send the request
    that is due. The session's first connection gives the connect time, from
    its arrival. */
@@ -1594,7 +1633,7 @@ static void sess_ready(worker_t *w, gc_conn_t *c, const int idx)
     if (s->first) {
         const uint64_t now = now_ns();
         s->first = 0;
-        hist_record(&w->ss->connect, now > c->due_ns ? (now - c->due_ns) / 1000 : 0);
+        hist_record(&w->sess_stats->connect, now > c->due_ns ? (now - c->due_ns) / 1000 : 0);
     }
     sess_send(w, c, idx);
 }
@@ -1603,13 +1642,14 @@ static void sess_ready(worker_t *w, gc_conn_t *c, const int idx)
  *
  * Not up yet: the session could not connect (the caller counted the error)
  * and is given up. Between requests: the next one makes a new connection
- * when it is due. With a request in flight of which nothing has come back,
- * the request is sent again at once on a new connection, as RFC 9112 9.3.1
- * allows a client to do with an idempotent one: once, and not once part of
- * the response has come. Then it is a read error, and the session is given
- * up. */
+ * when it is due, at once if it is due already, waiting behind a send that
+ * will now never complete. With a request in flight of which nothing has come
+ * back, an idempotent one is sent again at once on a new connection, as RFC
+ * 9112 9.3.1 allows: once, and not once part of the response has come.
+ * Otherwise the request is lost, a read error (read_error: the caller has
+ * counted it already), and the session is given up. */
 __attribute__((noinline, cold))
-static void sess_lost(worker_t *w, const int idx)
+static void sess_lost(worker_t *w, const int idx, const int read_error)
 {
     gc_conn_t *c = &w->conns[idx];
     sess_slot_t *s = &w->sess[idx];
@@ -1618,18 +1658,18 @@ static void sess_lost(worker_t *w, const int idx)
     const int begun = c->parser.state != 0 || c->parser.header_buf_len > 0;
     close_conn(w, c, idx);
     c->gen++;
-    if (up && !asked)
-        return;
-    if (up && !begun && !s->retried) {
-        s->retried = 1;
-        w->ss->retried++;
-        w->stats.reconnects++;
-        sess_connect(w, idx);
+    if (up && !asked) {
+        if (c->pace_pending)
+            sess_due(w, idx);
         return;
     }
-    if (up)
+    if (up && !begun && !s->retried && w->templates[c->tpl_idx].idempotent) {
+        sess_retry(w, idx);
+        return;
+    }
+    if (up && !read_error)
         w->stats.read_errors++;
-    w->ss->failed++;
+    w->sess_stats->failed++;
     sess_end(w, idx);
 }
 
@@ -1641,7 +1681,7 @@ static void sess_answered(worker_t *w, gc_conn_t *c, const int idx)
     sess_slot_t *s = &w->sess[idx];
     s->retried = 0;
     if (--s->left <= 0) {
-        w->ss->completed++;
+        w->sess_stats->completed++;
         sess_end(w, idx);
         return;
     }
@@ -1650,7 +1690,7 @@ static void sess_answered(worker_t *w, gc_conn_t *c, const int idx)
         c->gen++;
     }
     const uint64_t now = now_ns();
-    c->due_ns = now + draw_think(w->plan, &c->rng_state);
+    c->due_ns = now + draw_think(w->sess_plan, &c->rng_state);
     if (c->due_ns <= now)
         sess_due(w, idx);
     else
@@ -1668,50 +1708,32 @@ static void sess_recv(worker_t *w, gc_conn_t *c, const int idx,
 
     if (res <= 0) {
         if (has_buffer) return_buffer(w, bid);
-        if (w->ktls && ktls_read_error(res)) {
+        const int error = w->ktls && ktls_read_error(res);
+        if (error) {
             w->stats.read_errors++;
             tls_report("read", strerror(-res));
         }
-        sess_lost(w, idx);
+        sess_lost(w, idx, error);
         return;
     }
     if (!has_buffer) return;
 
-    uint8_t *slot = w->buf_slab + (size_t)bid * w->recv_buf_size;
-    const uint8_t *buf = slot;
+    const uint8_t *buf = w->buf_slab + (size_t)bid * w->recv_buf_size;
     int len = res;
     if (w->ktls) {
-        /* as in worker_loop: a session ticket is dropped, and the end of the
-           stream or close_notify is an orderly close */
-        uint32_t plen = 0;
-        const int type = ktls_recvmsg_record(slot, res, &w->recv_msg, &buf, &plen);
-        len = (int)plen;
-        if (type == KTLS_RECORD_HANDSHAKE) {
-            return_buffer(w, bid);
-            if (!has_more) arm_recv_multishot(w, idx);
+        const int got = ktls_data(w, idx, cqe, &buf, &len);
+        if (got < 0)
+            sess_lost(w, idx, got == -2);
+        if (got <= 0)
             return;
-        }
-        if (type < 0 || len == 0 || (type != KTLS_RECORD_DATA && type != 0)) {
-            const int orderly = type >= 0 &&
-                (len == 0 || (type == KTLS_RECORD_ALERT && len >= 2 && buf[1] == 0));
-            if (!orderly) {
-                w->stats.read_errors++;
-                tls_report("read", "the server sent an alert or a malformed record");
-            }
-            return_buffer(w, bid);
-            sess_lost(w, idx);
-            return;
-        }
     }
     w->stats.bytes_read += len;
 
     if (!c->pipeline_inflight) {
         /* Nothing was asked: a server closing an idle connection may say so
-           first, with a 408. The connection is done with, and the next
-           request makes a new one. */
+           first, with a 408. As if it had closed it without a word */
         return_buffer(w, bid);
-        close_conn(w, c, idx);
-        c->gen++;
+        sess_lost(w, idx, 0);
         return;
     }
 
@@ -1722,8 +1744,18 @@ static void sess_recv(worker_t *w, gc_conn_t *c, const int idx,
     return_buffer(w, bid);
     if (completed < 0) {
         w->stats.read_errors++;
-        w->ss->failed++;
+        w->sess_stats->failed++;
         sess_end(w, idx);
+        return;
+    }
+    if (completed > 0 && c->parser.completed_statuses[0] == 408 && !w->sess[idx].retried) {
+        /* A 408 that crossed the request: the server timed the connection out
+           before it read the request, so never had it (RFC 9110 15.5.9). As a
+           close before any response, but whatever the method: not counted, and
+           sent again once on a new connection. One on the retry counts. */
+        close_conn(w, c, idx);
+        c->gen++;
+        sess_retry(w, idx);
         return;
     }
     if (!w->cqe_latency && completed > 0)
@@ -1774,8 +1806,8 @@ static void sess_snapshot(worker_t *w)
     for (int i = 0; i < w->num_conns; i++)
         if (w->sess[i].left && w->conns[i].due_ns + w->window_ns < now)
             silent++;
-    w->ss->silent = silent;
-    *w->ss_snap = *w->ss;
+    w->sess_stats->silent = silent;
+    *w->sess_snap = *w->sess_stats;
     clock_gettime(CLOCK_MONOTONIC, &w->snap_at);
 }
 
@@ -1783,9 +1815,9 @@ static void sess_snapshot(worker_t *w)
    stays open */
 static void sess_reset(worker_t *w)
 {
-    const uint64_t open = w->ss->open;
-    memset(w->ss, 0, sizeof(*w->ss));
-    w->ss->open = w->ss->open_max = open;
+    const uint64_t open = w->sess_stats->open;
+    memset(w->sess_stats, 0, sizeof(*w->sess_stats));
+    w->sess_stats->open = open;
 }
 
 /* CTL_STEP: sessions arrive at main's next rate from now. Arrivals are
@@ -1894,26 +1926,14 @@ static void idle_recv(worker_t *w, gc_conn_t *c, const int conn_idx,
     }
     if (!has_buffer) return;
 
-    uint8_t *slot = w->buf_slab + (size_t)bid * w->recv_buf_size;
-    const uint8_t *buf = slot;
+    const uint8_t *buf = w->buf_slab + (size_t)bid * w->recv_buf_size;
     int len = res;
     if (w->ktls) {
-        uint32_t plen = 0;
-        const int type = ktls_recvmsg_record(slot, res, &w->recv_msg, &buf, &plen);
-        len = (int)plen;
-        if (type == KTLS_RECORD_HANDSHAKE) {   /* a session ticket */
-            return_buffer(w, bid);
-            if (!has_more) arm_recv_multishot(w, conn_idx);
-            return;
-        }
-        if (type < 0 || len == 0 || (type != KTLS_RECORD_DATA && type != 0)) {
-            const int orderly = type >= 0 &&
-                (len == 0 || (type == KTLS_RECORD_ALERT && len >= 2 && buf[1] == 0));
-            if (!orderly) count_read_error(w, conn_idx);
-            return_buffer(w, bid);
+        const int got = ktls_data(w, conn_idx, cqe, &buf, &len);
+        if (got < 0)
             idle_lost(w, conn_idx);
+        if (got <= 0)
             return;
-        }
     }
 
     if (c->state == CONN_PARKED) {
@@ -2392,7 +2412,7 @@ void session_loop(worker_t *w)
             case UD_CONNECT:
                 if (res < 0) {
                     w->stats.connect_errors++;
-                    sess_lost(w, idx);
+                    sess_lost(w, idx, 0);
                 } else if (w->ktls) {
                     tls_start(w, c, idx);
                 } else {
@@ -2404,7 +2424,7 @@ void session_loop(worker_t *w)
                 if (c->state != CONN_TLS_HANDSHAKE) break;
                 if (res < 0) {
                     w->stats.connect_errors++;
-                    sess_lost(w, idx);
+                    sess_lost(w, idx, 0);
                 } else {
                     tls_step(w, c, idx);
                 }
@@ -2414,7 +2434,7 @@ void session_loop(worker_t *w)
                 if (res < 0) {
                     /* The server closed the connection under it: as an EOF */
                     c->send_inflight = 0;
-                    sess_lost(w, idx);
+                    sess_lost(w, idx, 0);
                 } else if ((c->send_done += res) < c->send_total) {
                     /* Partial: the rest, from the buffer that was sent */
                     struct io_uring_sqe *sqe = sqe_get(&w->ring);
@@ -2534,8 +2554,8 @@ void worker_destroy(worker_t *w)
     free(w->quiet);
     free(w->sess);
     free(w->sess_free);
-    free(w->ss);
-    free(w->ss_snap);
+    free(w->sess_stats);
+    free(w->sess_snap);
     if (w->snap) {
         free(w->snap->tpl_latency);
         free(w->snap);

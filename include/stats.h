@@ -252,11 +252,11 @@ typedef struct sess_stats {
     uint64_t dropped;          /* ...of which found every slot (-c) taken */
     uint64_t completed;        /* sessions that got every response they asked for */
     uint64_t failed;           /* ...and those given up: they could not connect, or
-                                  a request was lost twice or cut short */
-    uint64_t retried;          /* requests sent again on a new connection, the
-                                  server having closed theirs before answering */
+                                  a request was lost and not sent again (twice,
+                                  cut short, or not idempotent) */
+    uint64_t retried;          /* requests sent again on a new connection: theirs
+                                  closed before any answer, or a 408 crossed them */
     uint64_t open;             /* sessions open */
-    uint64_t open_max;         /* ...and the most at once since the last snapshot */
     uint64_t silent;           /* at the snapshot: open sessions whose request has
                                   waited -d or more */
     latency_hist_t connect;    /* from a session's arrival until its connection is
@@ -277,12 +277,12 @@ typedef struct sess_step {
     ramp_verdict_t verdict;
     double         elapsed_sec;
     uint64_t       arrivals, dropped, completed, failed;
-    uint64_t       open, open_max, silent;
+    uint64_t       open, silent;
     uint64_t       requests, responses, samples;
     uint64_t       p50_us, p90_us, p99_us, p999_us;
     uint64_t       connect_p50_us, connect_p99_us, connect_samples;
     uint64_t       reconnects, retried;
-    uint64_t       connect_errors, read_errors, timeouts;
+    uint64_t       connect_errors, read_errors;
     uint64_t       status_2xx, status_3xx, status_4xx, status_5xx, status_other;
     uint64_t       unexpected;     /* responses outside the expected status class */
     int            num_tpl;
@@ -303,8 +303,8 @@ typedef struct sess_result {
     const sess_plan_t *plan;
     sess_step_t       *steps;      /* every window measured, in order */
     int                num_steps;
-    int                best;       /* the best window (lowest p99) of the last step
-                                      that passed, -1 if none did */
+    int                best;       /* the passing window of the last step that
+                                      passed, -1 if none did */
     ramp_verdict_t     stop;       /* why the run ended: RAMP_END when every step ran */
     sess_row_t        *rows;
     int                num_rows;
@@ -359,8 +359,7 @@ void skew_print_plan(double share_pct, int keep, int active, int cost, int settl
 void skew_print_result(const skew_result_t *r);
 
 /* --session-rate: add src's counts to dst's. Across workers the open counts
-   add up too; over time (later = 1) dst takes src's, the later ones, and the
-   higher peak. */
+   add up too; over time (later = 1) dst takes src's, the later ones. */
 void sess_stats_merge(sess_stats_t *dst, const sess_stats_t *src, int later);
 /* The plan for the banner (the lists as given on the command line), the step
    table (a header, then a line per window as it is measured), a line of the

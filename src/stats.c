@@ -921,13 +921,9 @@ void sess_stats_merge(sess_stats_t *dst, const sess_stats_t *src, const int late
     if (later) {
         dst->open   = src->open;
         dst->silent = src->silent;
-        if (src->open_max > dst->open_max)
-            dst->open_max = src->open_max;
     } else {
-        /* each thread's own peak: together, at most what was open at once */
-        dst->open     += src->open;
-        dst->open_max += src->open_max;
-        dst->silent   += src->silent;
+        dst->open   += src->open;
+        dst->silent += src->silent;
     }
     hist_merge(&dst->connect, &src->connect);
 }
@@ -1111,7 +1107,7 @@ static void sess_print_json(const sess_result_t *r)
         const sess_step_t *st = &r->steps[i];
         printf("%s\n      {\"step\": %d, \"rate\": %d, \"retry\": %s, \"elapsed_sec\": %.3f, "
                "\"arrivals\": %lu, \"dropped\": %lu, \"completed\": %lu, \"failed\": %lu, "
-               "\"open\": %lu, \"open_max\": %lu, \"silent\": %lu, "
+               "\"open\": %lu, \"silent\": %lu, "
                "\"requests\": %lu, \"responses\": %lu, \"rps\": %.2f, "
                "\"latency_us\": {\"p50\": %lu, \"p90\": %lu, \"p99\": %lu, \"p999\": %lu, "
                "\"samples\": %lu}, "
@@ -1119,7 +1115,7 @@ static void sess_print_json(const sess_result_t *r)
                "\"per_template\": [",
                i ? "," : "", st->step, st->rate, st->retry ? "true" : "false", st->elapsed_sec,
                st->arrivals, st->dropped, st->completed, st->failed,
-               st->open, st->open_max, st->silent,
+               st->open, st->silent,
                st->requests, st->responses,
                st->elapsed_sec > 0 ? st->responses / st->elapsed_sec : 0.0,
                st->p50_us, st->p90_us, st->p99_us, st->p999_us, st->samples,
@@ -1129,10 +1125,10 @@ static void sess_print_json(const sess_result_t *r)
                    "\"p999\": %lu}}", t ? ", " : "", st->tpl[t].responses,
                    st->tpl[t].p50_us, st->tpl[t].p99_us, st->tpl[t].p999_us);
         printf("], \"reconnects\": %lu, \"retried\": %lu, "
-               "\"errors\": {\"connect\": %lu, \"read\": %lu, \"timeout\": %lu}, "
+               "\"errors\": {\"connect\": %lu, \"read\": %lu}, "
                "\"status\": {\"2xx\": %lu, \"3xx\": %lu, \"4xx\": %lu, \"5xx\": %lu, "
                "\"other\": %lu}, \"pass\": %s, \"fail\": ",
-               st->reconnects, st->retried, st->connect_errors, st->read_errors, st->timeouts,
+               st->reconnects, st->retried, st->connect_errors, st->read_errors,
                st->status_2xx, st->status_3xx, st->status_4xx, st->status_5xx, st->status_other,
                st->verdict == RAMP_OK ? "true" : "false");
         if (st->verdict == RAMP_OK)

@@ -138,26 +138,23 @@ expect_refused "sessions with --ramp"        "$C --ramp"          "$DEAD_URL" -c
 expect_refused "sessions with --ramp-step"   "$C --ramp-step"     "$DEAD_URL" -c 8 -d 1s "${S[@]}" --ramp-step x2
 expect_refused "sessions with --skew"        "$C --skew"          "$DEAD_URL" -c 8 -d 1s "${S[@]}" --skew 50%
 expect_refused "sessions with --skew-keep"   "$C --skew-keep"     "$DEAD_URL" -c 8 -d 1s "${S[@]}" --skew-keep 2
-expect_refused "sessions with --skew-active" "$C --skew-active"   "$DEAD_URL" -c 8 -d 1s "${S[@]}" --skew-active 2
-expect_refused "sessions with --skew-cost"   "$C --skew-cost"     "$DEAD_URL" -c 8 -d 1s "${S[@]}" --skew-cost
-expect_refused "sessions with --skew-settle" "$C --skew-settle"   "$DEAD_URL" -c 8 -d 1s "${S[@]}" --skew-settle 1s
-expect_refused "sessions with --skew-cpus"   "$C --skew-cpus"     "$DEAD_URL" -c 8 -d 1s "${S[@]}" --skew-cpus 0-3
 expect_refused "sessions with --tui"         "$C --tui"           "$DEAD_URL" -c 8 -d 1s "${S[@]}" --tui
-expect_refused "sessions with --raw-dir"     "$C --raw-dir"       "$DEAD_URL" -c 8 -d 1s "${S[@]}" --raw-dir "$TMP"
 expect_refused "sessions with --connect-limit" "$C --connect-limit" "$DEAD_URL" -c 8 -d 1s "${S[@]}" --connect-limit 4
-expect_refused "sessions with --no-catch-up" "$C --no-catch-up"   "$DEAD_URL" -c 8 -d 1s "${S[@]}" --no-catch-up
+expect_refused "sessions with --warmup-max"  "$C --warmup-max"    "$DEAD_URL" -c 8 -d 1s "${S[@]}" --warmup-max 5s
 expect_refused "sessions, no requests"       "needs --session-requests" "$DEAD_URL" -c 8 -d 1s --session-rate 100
 expect_refused "requests alone"              "--session-requests needs --session-rate" "$DEAD_URL" -c 8 -d 1s --session-requests 5
-expect_refused "think alone"                 "--think needs --session-rate" "$DEAD_URL" -c 8 -d 1s --think 10ms
+expect_refused "think alone"                 "--session-think needs --session-rate" "$DEAD_URL" -c 8 -d 1s --session-think 10ms
 expect_refused "mix alone"                   "--session-mix needs --session-rate" "$DEAD_URL" -c 8 -d 1s --session-mix 1,2
 expect_refused "session rate 0"              "--session-rate takes" "$DEAD_URL" -c 8 -d 1s --session-rate 0 --session-requests 5
 expect_refused "session rate gap"            "--session-rate takes" "$DEAD_URL" -c 8 -d 1s --session-rate 10,,20 --session-requests 5
 expect_refused "requests backwards"          "--session-requests takes" "$DEAD_URL" -c 8 -d 1s --session-rate 10 --session-requests 9-1:5
 expect_refused "requests weight 0"           "--session-requests takes" "$DEAD_URL" -c 8 -d 1s --session-rate 10 --session-requests 5:0
-expect_refused "think with no unit"          "--think takes"      "$DEAD_URL" -c 8 -d 1s "${S[@]}" --think 10
+expect_refused "think with no unit"          "--session-think takes" "$DEAD_URL" -c 8 -d 1s "${S[@]}" --session-think 10
+expect_refused "think, space after :"       "--session-think takes" "$DEAD_URL" -c 8 -d 1s "${S[@]}" --session-think "10ms: 50"
+expect_refused "requests, space after :"    "--session-requests takes" "$DEAD_URL" -c 8 -d 1s --session-rate 10 --session-requests "5: 1"
 expect_refused "mix for 2 of 1 templates"    "2 weights for 1 template" "$DEAD_URL" -c 8 -d 1s "${S[@]}" --session-mix 1,2
 expect_refused "sessions p99 of 5s"          "under 5s"           "$DEAD_URL" -c 8 -d 1s "${S[@]}" --ramp-p99 5s
-expect_accepted "valid session run" -c 4 -t 2 -d 1s --session-rate 20 --session-requests 1-3 --think 1ms
+expect_accepted "valid session run" -c 4 -t 2 -d 1s --session-rate 20 --session-requests 1-3 --session-think 0ms
 
 echo
 if (( failures )); then
