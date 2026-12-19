@@ -4,7 +4,6 @@
 
 #include "report.h"
 
-/* The word --json reports for a verdict */
 const char *ramp_verdict_name(const ramp_verdict_t v)
 {
     switch (v) {

@@ -195,8 +195,7 @@ void stats_print_json(const worker_stats_t *s, double elapsed_sec,
     if (num_templates > 1 && num_templates <= MAX_TRACKED_TEMPLATES) {
         printf(",\n  \"per_template\": [");
         for (int i = 0; i < num_templates; i++) {
-            if (i > 0) printf(",");
-            printf("\n    {\"responses\": %lu, \"2xx\": %lu",
+            printf("%s\n    {\"responses\": %lu, \"2xx\": %lu", i ? "," : "",
                    s->tpl_responses[i], s->tpl_responses_2xx[i]);
             if (s->tpl_latency && i < s->num_tpl_latency && s->tpl_latency[i].count > 0) {
                 const latency_hist_t *h = &s->tpl_latency[i];
