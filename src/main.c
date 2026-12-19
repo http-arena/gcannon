@@ -1695,7 +1695,8 @@ static sess_step_t sess_evaluate(const sess_run_t *r, const worker_stats_t *s,
 
 /* --session-rate: the steps, back to back. Each sets the rate sessions
  * arrive at, keeps the load running --settle while the open sessions grow to
- * their new number, then measures one -d window. The workers copy their
+ * their new number (none at the rate of the step before, where they are
+ * there already), then measures one -d window. The workers copy their
  * figures out every SESS_ROW_MS for the timeline and at both edges of the
  * window, and a window is the cuts inside it, summed. A failing window is
  * measured again straight away, up to --ramp-tries in all, and the run stops
@@ -1728,7 +1729,8 @@ static worker_stats_t *run_sessions(sess_run_t *r)
         ctl_all(r->ctxs, r->num_threads, CTL_STEP);
         r->step = k + 1;
         fprintf(stderr, "gcannon: step %d begins, %d sessions/s\n", r->step, rate);
-        if (sess_wait(r, ms_since(&r->t0) + p->settle_sec * 1000L) < 0)
+        const long settle_ms = k > 0 && rate == p->rates[k - 1] ? 0 : p->settle_sec * 1000L;
+        if (sess_wait(r, ms_since(&r->t0) + settle_ms) < 0)
             goto out;
 
         int passed = 0;

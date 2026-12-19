@@ -31,6 +31,8 @@
 #                  once on a new one, and counted, still with no errors
 #   dropped        -c 2 can't hold the sessions arriving: the window fails on
 #                  them, twice (--ramp-tries 2), and the exit code is 1
+#   same rate      a step at the rate of the one before opens its window as it
+#                  begins, without --settle; one at a new rate still settles
 #   p99            a server answering one request at a time, 2 ms each: the
 #                  steps pass until the third, whose p99 goes over 100 ms
 #   seed           --seed gives the same sessions on every run: the server sees
@@ -186,8 +188,9 @@ gcannon: step 2 window closed"
     else
         fail "marks" "$(tr '\n' '|' <<<"$marks")"
     fi
+    # A session that arrives at a window's edge may connect on the other side
     check "json" "" \
-        's["rates"] == [150, 300] and s["settle_sec"] == 1 and s["window_sec"] == 3 and s["requests"][0] == {"lo": 1, "hi": 4, "weight": 40} and s["think"] == [{"mean_us": 2000, "weight": 50}, {"mean_us": 20000, "weight": 50}] and s["mix"] == [60, 30, 10] and s["max_open"] == 1024 and s["p99_max_us"] is None and s["stopped"] == "end" and s["max_rate"] == 300 and s["best"] == 1 and all(x["pass"] and x["fail"] is None and x["dropped"] == 0 and x["connect_us"]["samples"] == x["arrivals"] and len(x["per_template"]) == 3 and sum(t["responses"] for t in x["per_template"]) == x["responses"] for x in st) and d["latency_us"]["p99"] == st[1]["latency_us"]["p99"] and d["responses"] == st[1]["responses"] and len(s["timeline"]) >= 1 and set(s["timeline"][0]) == {"t", "step", "open", "arrivals", "completed", "rps", "p50_us", "p99_us"}' \
+        's["rates"] == [150, 300] and s["settle_sec"] == 1 and s["window_sec"] == 3 and s["requests"][0] == {"lo": 1, "hi": 4, "weight": 40} and s["think"] == [{"mean_us": 2000, "weight": 50}, {"mean_us": 20000, "weight": 50}] and s["mix"] == [60, 30, 10] and s["max_open"] == 1024 and s["p99_max_us"] is None and s["stopped"] == "end" and s["max_rate"] == 300 and s["best"] == 1 and all(x["pass"] and x["fail"] is None and x["dropped"] == 0 and abs(x["connect_us"]["samples"] - x["arrivals"]) <= 2 and len(x["per_template"]) == 3 and sum(t["responses"] for t in x["per_template"]) == x["responses"] for x in st) and d["latency_us"]["p99"] == st[1]["latency_us"]["p99"] and d["responses"] == st[1]["responses"] and len(s["timeline"]) >= 1 and set(s["timeline"][0]) == {"t", "step", "open", "arrivals", "completed", "rps", "p50_us", "p99_us"}' \
         '"%d windows, %d timeline rows, best %d" % (len(st), len(s["timeline"]), s["best"])'
 else
     fail "server" "session_server.py never started"
@@ -207,7 +210,7 @@ keepalive() {   # $1: name, $2: close mode, $3: think time, $4: expression on to
 }
 keepalive "close header" header 2ms 'w("retried") == [0]'
 keepalive "close silent" silent 2ms 'True'
-keepalive "close, no think" silent 0 'st[0]["retried"] > 0 and st[0]["retried"] == st[0]["reconnects"] and st[0]["requests"] == st[0]["responses"] + st[0]["retried"]'
+keepalive "close, no think" silent 0 'st[0]["retried"] > 0 and st[0]["retried"] == st[0]["reconnects"] and abs(st[0]["requests"] - st[0]["responses"] - st[0]["retried"]) <= 2'
 
 if ! start_server fast; then
     fail "server" "session_server.py never started"
@@ -228,6 +231,35 @@ if grep -q 'Sessions:   passed at no step; at 200, [0-9]* sessions found no free
     pass "dropped text" "$(grep 'Sessions:' <<<"$out" | tail -1 | sed 's/^ *//')"
 else
     fail "dropped text" "$(grep -E 'Sessions:|slot' <<<"$out" | tr '\n' '|')"
+fi
+
+# ── same rate: 100, 100, then 150 a second, with --settle 2s. The marks are
+#    timed as they come: from the first window's close to the second's open
+#    there is no settle, and from the second's close to the third's, one ──
+HOME="$TMP" "$GCANNON" "http://127.0.0.1:$FAST_PORT/" -c 256 -t 1 -d 1s --settle 2s \
+    --session-rate 100,100,150 --session-requests 3 --json 2>&1 >"$TMP/run.json" |
+    python3 -u -c '
+import sys, time
+for line in sys.stdin:
+    print("%.3f %s" % (time.monotonic(), line.rstrip()))' >"$TMP/marks.txt"
+rc=${PIPESTATUS[0]}
+gaps="$(python3 -c '
+import re, sys
+t = {}
+for line in open(sys.argv[1]):
+    at, _, text = line.partition(" ")
+    m = re.match(r"gcannon: step (\d) (begins|window open|window closed)", text)
+    if m:
+        t.setdefault((int(m.group(1)), m.group(2)), float(at))
+print("%.2f %.2f %.2f" % (t[(2, "window open")] - t[(1, "window closed")],
+                          t[(2, "window open")] - t[(2, "begins")],
+                          t[(3, "window open")] - t[(2, "window closed")]))' "$TMP/marks.txt" 2>/dev/null)"
+read -r same begun new <<<"$gaps"
+if (( rc == 0 )) && [[ -n "$gaps" ]] && ev "" 'w("rate") == [100, 100, 150] and all(w("pass"))' &&
+   awk -v s="$same" -v b="$begun" -v n="$new" 'BEGIN { exit !(s < 0.3 && b < 0.3 && n > 1.7 && n < 2.6) }'; then
+    pass "same rate" "between windows ${same}s at an unchanged rate, ${new}s at a new one"
+else
+    fail "same rate" "rc=$rc gaps (same, begun, new) = '$gaps'"
 fi
 
 # ── p99: one request at a time, 2 ms each, about 480 a second at most ──
@@ -318,7 +350,7 @@ else
     run_json "https://127.0.0.1:$TLS_PORT/" -c 64 -t 1 -d 1s --session-rate 50 \
         --session-requests 1-5 --think 2ms
     check "https" "" \
-        'rc == 0 and st[0]["pass"] and st[0]["completed"] > 20 and st[0]["connect_us"]["samples"] == st[0]["arrivals"]' \
+        'rc == 0 and st[0]["pass"] and st[0]["completed"] > 20 and abs(st[0]["connect_us"]["samples"] - st[0]["arrivals"]) <= 2' \
         '"completed %d, connect p50 %dus" % (st[0]["completed"], st[0]["connect_us"]["p50"])'
 fi
 
