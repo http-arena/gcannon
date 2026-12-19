@@ -58,20 +58,16 @@ static uint64_t draw_think(const sess_plan_t *p, uint64_t *s)
 }
 
 /* Every slot free, and nothing arriving until main's first CTL_STEP */
-void sess_init(worker_t *w, const sess_plan_t *plan)
+void sess_init(worker_t *w)
 {
-    w->sess_plan  = plan;
-    w->window_ns  = (uint64_t)plan->window_sec * 1000000000ULL;
-    w->sess       = calloc(w->num_conns, sizeof(*w->sess));
-    w->sess_free  = malloc((size_t)w->num_conns * sizeof(*w->sess_free));
-    w->sess_stats = calloc(1, sizeof(*w->sess_stats));
-    w->sess_snap  = calloc(1, sizeof(*w->sess_snap));
+    const char *what = "session slots";
+    w->window_ns  = (uint64_t)w->sess_plan->window_sec * 1000000000ULL;
+    w->sess       = need(calloc(w->num_conns, sizeof(*w->sess)), w->id, what);
+    w->sess_free  = need(malloc((size_t)w->num_conns * sizeof(*w->sess_free)), w->id, what);
+    w->sess_stats = need(calloc(1, sizeof(*w->sess_stats)), w->id, what);
+    w->sess_snap  = need(calloc(1, sizeof(*w->sess_snap)), w->id, what);
     w->pace_cap   = w->num_conns + 64;   /* a session waits on one request at most */
-    w->pace_heap  = malloc((size_t)w->pace_cap * sizeof(*w->pace_heap));
-    if (!w->sess || !w->sess_free || !w->sess_stats || !w->sess_snap || !w->pace_heap) {
-        fprintf(stderr, "[w%d] session slots: out of memory\n", w->id);
-        exit(1);
-    }
+    w->pace_heap  = need(malloc((size_t)w->pace_cap * sizeof(*w->pace_heap)), w->id, what);
     for (int i = 0; i < w->num_conns; i++)
         w->sess_free[i] = w->num_conns - 1 - i;   /* slot 0 on top */
     w->sess_nfree = w->num_conns;

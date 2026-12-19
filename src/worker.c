@@ -435,16 +435,6 @@ void tls_step(worker_t *w, gc_conn_t *c, const int conn_idx)
     reconnect(w, conn_idx);
 }
 
-/* An allocation the worker can't run without: exit if it failed */
-static void *need(void *p, const int id, const char *what)
-{
-    if (!p) {
-        fprintf(stderr, "[w%d] %s: out of memory\n", id, what);
-        exit(1);
-    }
-    return p;
-}
-
 void worker_init(worker_t *w)
 {
     if (w->stats.num_tpl_latency)
@@ -527,7 +517,7 @@ void worker_init(worker_t *w)
 
     /* --session-rate: connections open as sessions arrive, none now */
     if (w->sess_plan) {
-        sess_init(w, w->sess_plan);
+        sess_init(w);
         return;
     }
 

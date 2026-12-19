@@ -352,6 +352,16 @@ static inline void conn_dial(worker_t *w, gc_conn_t *c, const int conn_idx,
     io_uring_sqe_set_data64(sqe, PACK_UD(UD_CONNECT, c->gen, conn_idx));
 }
 
+/* An allocation the worker can't run without: exit if it failed */
+static inline void *need(void *p, const int id, const char *what)
+{
+    if (!p) {
+        fprintf(stderr, "[w%d] %s: out of memory\n", id, what);
+        exit(1);
+    }
+    return p;
+}
+
 /* worker.c */
 void close_conn(worker_t *w, gc_conn_t *c, int conn_idx);
 void reconnect(worker_t *w, int conn_idx);
@@ -384,7 +394,7 @@ static inline void tls_start(worker_t *w, gc_conn_t *c, const int conn_idx)
 }
 
 /* worker_session.c */
-void sess_init(worker_t *w, const sess_plan_t *plan);
+void sess_init(worker_t *w);
 __attribute__((cold)) void sess_ready(worker_t *w, gc_conn_t *c, int idx);
 __attribute__((cold)) void sess_lost(worker_t *w, int idx, int read_error);
 void sess_snapshot(worker_t *w);
