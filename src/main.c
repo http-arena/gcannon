@@ -943,8 +943,6 @@ out:
     return best ? best : last;
 }
 
-/* ── the modes ─────────────────────────────────────────────────────── */
-
 /* --ramp-p99 and --session-rate: windows step by step, and the results are
    one of them. -1 to report them, or else the exit code. */
 static int run_steps(run_t *r)

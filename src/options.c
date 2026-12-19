@@ -433,8 +433,8 @@ static int check_counts(const options_t *o)
         return -1;
     }
 
-    /* Validate counts before anything derives from them. num_threads in
-       particular is a divisor below, so -t 0 used to die with SIGFPE. */
+    /* Counts first, before anything derives from them: num_threads is a
+       divisor, and -t 0 would be a SIGFPE */
     if (o->num_threads < 1) {
         fprintf(stderr, "Error: -t must be at least 1 (got %d)\n", o->num_threads);
         return -1;

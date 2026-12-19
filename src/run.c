@@ -310,10 +310,10 @@ double snap_elapsed(const thread_ctx_t *ctxs, const int num_threads,
 
 /* Wait for the first `target` connections to settle (become ready, or fail
  * once and retry): at least WARMUP_MIN_MS, then until they all have, for at
- * most warmup_max_sec in all. Returns how many had. A fixed sleep let slow
- * setup — a WebSocket upgrade the server answers late — run into the measured
- * window, where those connections sat idle and dragged the rate down. Capped
- * so a server that never answers can't stall the run. */
+ * most warmup_max_sec in all. Returns how many had. Slow setup, a WebSocket
+ * upgrade the server answers late, then stays out of the measured window,
+ * where those connections would sit idle and drag the rate down; and the cap
+ * keeps a server that never answers from stalling the run. */
 int wait_settled(thread_ctx_t *ctxs, const int num_threads, const int target,
                  const int warmup_max_sec)
 {
