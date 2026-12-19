@@ -14,14 +14,10 @@
 /* A zeroed worker_stats_t, with per-template histograms if there are several */
 static worker_stats_t *stats_new(const int num_templates)
 {
-    worker_stats_t *s = calloc(1, sizeof(*s));
-    if (s && num_templates > 1) {
-        s->tpl_latency = calloc(num_templates, sizeof(latency_hist_t));
+    worker_stats_t *s = xcalloc(1, sizeof(*s));
+    if (num_templates > 1) {
+        s->tpl_latency = xcalloc(num_templates, sizeof(latency_hist_t));
         s->num_tpl_latency = num_templates;
-    }
-    if (!s || (num_templates > 1 && !s->tpl_latency)) {
-        fprintf(stderr, "Error: out of memory\n");
-        exit(1);
     }
     return s;
 }
@@ -148,27 +144,15 @@ static worker_stats_t *run_ramp(thread_ctx_t *ctxs, const int num_threads,
             fprintf(stderr, "gcannon: step %d window closed\n", res->num_steps + 1);
             if (!g_running) goto out;
 
-            /* The window closed when the last worker copied its stats out */
             stats_clear(cur);
-            struct timespec closed = opened;
-            for (int i = 0; i < num_threads; i++) {
-                const worker_t *w = &ctxs[i].worker;
-                stats_merge(cur, w->snap);
-                if (w->snap_at.tv_sec > closed.tv_sec ||
-                    (w->snap_at.tv_sec == closed.tv_sec && w->snap_at.tv_nsec > closed.tv_nsec))
-                    closed = w->snap_at;
-            }
-            const double elapsed = (closed.tv_sec - opened.tv_sec)
-                                 + (closed.tv_nsec - opened.tv_nsec) / 1e9;
+            for (int i = 0; i < num_threads; i++)
+                stats_merge(cur, ctxs[i].worker.snap);
+            /* The window closed when the last worker copied its stats out */
+            const double elapsed = snap_elapsed(ctxs, num_threads, &opened);
 
             if (res->num_steps == cap) {
                 cap = cap ? cap * 2 : 16;
-                ramp_step_t *grown = realloc(res->steps, (size_t)cap * sizeof(*grown));
-                if (!grown) {
-                    fprintf(stderr, "Error: out of memory\n");
-                    exit(1);
-                }
-                res->steps = grown;
+                res->steps = xrealloc(res->steps, (size_t)cap * sizeof(*res->steps));
             }
             const ramp_step_t st = ramp_evaluate(cur, p, n, settled, w > 0, elapsed);
             res->steps[res->num_steps++] = st;
@@ -265,14 +249,8 @@ static void phase_fill(timeline_phase_t *ph, const worker_stats_t *s, const doub
 /* Append to the table's rows, whose array grows as needed */
 static void timeline_add(timeline_t *t, const timeline_row_t *row)
 {
-    if (t->num_rows % 64 == 0) {
-        timeline_row_t *grown = realloc(t->rows, (size_t)(t->num_rows + 64) * sizeof(*grown));
-        if (!grown) {
-            fprintf(stderr, "Error: out of memory\n");
-            exit(1);
-        }
-        t->rows = grown;
-    }
+    if (t->num_rows % 64 == 0)
+        t->rows = xrealloc(t->rows, (size_t)(t->num_rows + 64) * sizeof(*t->rows));
     t->rows[t->num_rows++] = *row;
 }
 
@@ -366,11 +344,7 @@ static void timeline_end(run_t *r, timeline_run_t *run)
     phase_fill(&tl->hold, run->hold, run->hold_sec);
     tl->has_ramp = run->ramp_sec > 0;
     tl->has_hold = run->hold_sec > 0;
-    tl->merged = calloc(1, sizeof(*tl->merged));
-    if (!tl->merged) {
-        fprintf(stderr, "Error: out of memory\n");
-        exit(1);
-    }
+    tl->merged = xcalloc(1, sizeof(*tl->merged));
     for (int i = 0; i < o->num_threads; i++)
         if (r->ctxs[i].worker.idle)
             idle_stats_merge(tl->merged, r->ctxs[i].worker.idle);
@@ -491,21 +465,8 @@ static void skew_tpl_fill(skew_tpl_t *out, const worker_stats_t *s, const int t,
 static int run_skew(thread_ctx_t *ctxs, const int num_threads, const int window_sec,
                     const uint8_t *server_cpus, skew_result_t *res)
 {
-    worker_stats_t *even = calloc(1, sizeof(*even));
-    if (!even) {
-        fprintf(stderr, "Error: out of memory\n");
-        exit(1);
-    }
     /* --skew-cost compares the two requests: keep their histograms too */
-    const int ntpl = ctxs[0].worker.stats.num_tpl_latency;
-    if (res->cost && ntpl > 0) {
-        even->tpl_latency = calloc(ntpl, sizeof(latency_hist_t));
-        even->num_tpl_latency = ntpl;
-        if (!even->tpl_latency) {
-            fprintf(stderr, "Error: out of memory\n");
-            exit(1);
-        }
-    }
+    worker_stats_t *even = stats_new(res->cost ? ctxs[0].worker.stats.num_tpl_latency : 0);
     ctl_all(ctxs, num_threads, CTL_RESET);
     struct timespec opened;
     clock_gettime(CLOCK_MONOTONIC, &opened);
@@ -514,20 +475,14 @@ static int run_skew(thread_ctx_t *ctxs, const int num_threads, const int window_
     if (g_running)
         ctl_all(ctxs, num_threads, CTL_SNAPSHOT);
     if (!g_running) {
-        free(even);
+        stats_free(even);
         return -1;
     }
     fprintf(stderr, "gcannon: even window closed\n");
 
-    struct timespec closed = opened;
-    for (int i = 0; i < num_threads; i++) {
-        const worker_t *w = &ctxs[i].worker;
-        stats_merge(even, w->snap);
-        if (w->snap_at.tv_sec > closed.tv_sec ||
-            (w->snap_at.tv_sec == closed.tv_sec && w->snap_at.tv_nsec > closed.tv_nsec))
-            closed = w->snap_at;
-    }
-    res->even_sec = (closed.tv_sec - opened.tv_sec) + (closed.tv_nsec - opened.tv_nsec) / 1e9;
+    for (int i = 0; i < num_threads; i++)
+        stats_merge(even, ctxs[i].worker.snap);
+    res->even_sec = snap_elapsed(ctxs, num_threads, &opened);
     res->even_rps = res->even_sec > 0 ? even->responses / res->even_sec : 0;
     res->even_p50_us = stats_percentile(even, 0.50);
     res->even_p99_us = stats_percentile(even, 0.99);
@@ -541,8 +496,7 @@ static int run_skew(thread_ctx_t *ctxs, const int num_threads, const int window_
         skew_tpl_fill(&res->even_tpl[1], even, 1, res->active * each);
     }
     const uint64_t answered = even->responses;
-    free(even->tpl_latency);
-    free(even);
+    stats_free(even);
     if (!answered) {
         fprintf(stderr, "Error: --skew: no responses in the even window\n");
         return -1;
@@ -577,15 +531,11 @@ static int run_skew(thread_ctx_t *ctxs, const int num_threads, const int window_
     res->conns = conns;
 
     /* Each connection's CPU, and each CPU's connections */
-    int *count = calloc(SKEW_CPUS, sizeof(int));
-    int *sizes = calloc(SKEW_CPUS, sizeof(int));
-    uint8_t *server = calloc(SKEW_CPUS, 1), *keep = calloc(SKEW_CPUS, 1),
-            *core_kept = calloc(SKEW_CPUS, 1);
-    int16_t *place = malloc((size_t)conns * sizeof(*place));
-    if (!count || !sizes || !server || !keep || !core_kept || !place) {
-        fprintf(stderr, "Error: out of memory\n");
-        exit(1);
-    }
+    int *count = xcalloc(SKEW_CPUS, sizeof(int));
+    int *sizes = xcalloc(SKEW_CPUS, sizeof(int));
+    uint8_t *server = xcalloc(SKEW_CPUS, 1), *keep = xcalloc(SKEW_CPUS, 1),
+            *core_kept = xcalloc(SKEW_CPUS, 1);
+    int16_t *place = xcalloc(conns, sizeof(*place));
     uint64_t hits_sum = 0, valid_sum = 0;
     for (int t = 0, j = 0; t < num_threads; t++) {
         const worker_t *w = &ctxs[t].worker;
@@ -628,11 +578,7 @@ static int run_skew(thread_ctx_t *ctxs, const int num_threads, const int window_
         res->cpus_quiet = res->cpus > res->keep ? res->cpus - res->keep : 0;
     else
         res->cpus_quiet = (int)(res->cpus * res->share_pct / 100.0);
-    cpu_conns_t *order = malloc((size_t)res->cpus * sizeof(*order));
-    if (!order) {
-        fprintf(stderr, "Error: out of memory\n");
-        exit(1);
-    }
+    cpu_conns_t *order = xcalloc(res->cpus, sizeof(*order));
     int ranked = 0;
     for (int c = 0; c < SKEW_CPUS; c++)
         if (server[c])
@@ -653,11 +599,7 @@ static int run_skew(thread_ctx_t *ctxs, const int num_threads, const int window_
 
     /* --skew-active: each CPU kept takes its even share of the busy ones, as
        far as it holds them, and those with more make up what others lack */
-    int *quota = calloc(SKEW_CPUS, sizeof(int));
-    if (!quota) {
-        fprintf(stderr, "Error: out of memory\n");
-        exit(1);
-    }
+    int *quota = xcalloc(SKEW_CPUS, sizeof(int));
     if (res->active > 0) {
         int left = res->active;
         for (int k = 0; k < kept; k++) {
@@ -690,11 +632,7 @@ static int run_skew(thread_ctx_t *ctxs, const int num_threads, const int window_
 
     /* Every connection, in a shuffled order (a fixed seed, so a run can be
        repeated), which --skew-active takes its busy ones from */
-    int *ord_t = malloc((size_t)conns * sizeof(int)), *ord_i = malloc((size_t)conns * sizeof(int));
-    if (!ord_t || !ord_i) {
-        fprintf(stderr, "Error: out of memory\n");
-        exit(1);
-    }
+    int *ord_t = xcalloc(conns, sizeof(int)), *ord_i = xcalloc(conns, sizeof(int));
     for (int t = 0, j = 0; t < num_threads; t++)
         for (int i = 0; i < ctxs[t].worker.num_active; i++, j++) {
             ord_t[j] = t;
@@ -708,11 +646,7 @@ static int run_skew(thread_ctx_t *ctxs, const int num_threads, const int window_
         ord_t[j] = ord_t[r]; ord_i[j] = ord_i[r];
         ord_t[r] = st;       ord_i[r] = si;
     }
-    int *offset = calloc(num_threads, sizeof(int));
-    if (!offset) {
-        fprintf(stderr, "Error: out of memory\n");
-        exit(1);
-    }
+    int *offset = xcalloc(num_threads, sizeof(int));
     for (int t = 1; t < num_threads; t++)
         offset[t] = offset[t - 1] + ctxs[t - 1].worker.num_active;
     for (int j = 0; j < conns; j++) {
@@ -830,14 +764,8 @@ static void sess_row(sess_run_t *r)
         .p99_us    = stats_percentile(r->row.s, 0.99),
     };
     sess_result_t *res = r->res;
-    if (res->num_rows % 64 == 0) {
-        sess_row_t *grown = realloc(res->rows, (size_t)(res->num_rows + 64) * sizeof(*grown));
-        if (!grown) {
-            fprintf(stderr, "Error: out of memory\n");
-            exit(1);
-        }
-        res->rows = grown;
-    }
+    if (res->num_rows % 64 == 0)
+        res->rows = xrealloc(res->rows, (size_t)(res->num_rows + 64) * sizeof(*res->rows));
     res->rows[res->num_rows++] = row;
     sess_print_row(stderr, &row);
     stats_clear(r->row.s);
@@ -981,24 +909,11 @@ static worker_stats_t *run_sessions(sess_run_t *r)
                 goto out;
             r->in_window = 0;
             fprintf(stderr, "gcannon: step %d window closed\n", r->step);
-            struct timespec closed = opened;
-            for (int i = 0; i < r->num_threads; i++) {
-                const struct timespec *at = &r->ctxs[i].worker.snap_at;
-                if (at->tv_sec > closed.tv_sec ||
-                    (at->tv_sec == closed.tv_sec && at->tv_nsec > closed.tv_nsec))
-                    closed = *at;
-            }
-            const double elapsed = (closed.tv_sec - opened.tv_sec)
-                                 + (closed.tv_nsec - opened.tv_nsec) / 1e9;
+            const double elapsed = snap_elapsed(r->ctxs, r->num_threads, &opened);
 
             if (res->num_steps == cap) {
                 cap = cap ? cap * 2 : 16;
-                sess_step_t *grown = realloc(res->steps, (size_t)cap * sizeof(*grown));
-                if (!grown) {
-                    fprintf(stderr, "Error: out of memory\n");
-                    exit(1);
-                }
-                res->steps = grown;
+                res->steps = xrealloc(res->steps, (size_t)cap * sizeof(*res->steps));
             }
             const sess_step_t st = sess_evaluate(r, cur, r->win.ss, t > 0, elapsed);
             res->steps[res->num_steps++] = st;
@@ -1041,11 +956,7 @@ static int run_steps(run_t *r)
     FILE *out = o->json_mode ? stderr : stdout;
     const worker_stats_t *shown;
     if (o->sess_on) {
-        sess_stats_t *ss = calloc(3, sizeof(*ss));
-        if (!ss) {
-            fprintf(stderr, "Error: out of memory\n");
-            exit(1);
-        }
+        sess_stats_t *ss = xcalloc(3, sizeof(*ss));
         sess_run_t run = {
             .ctxs = r->ctxs, .num_threads = o->num_threads, .num_templates = r->num_templates,
             .plan = &o->sess_plan, .out = out,
@@ -1244,9 +1155,9 @@ int main(int argc, char **argv)
     if (rc >= 0)
         return rc;
     if (options_target(&o) < 0 || templates_build(&o, &templates, &num_templates) < 0 ||
-        options_check_run(&o, num_templates) < 0 ||
-        run_start(&r, &o, templates, num_templates) < 0)
+        options_check_run(&o, num_templates) < 0)
         return 1;
+    run_start(&r, &o, templates, num_templates);
 
     rc = o.ramp.p99_us || o.sess_on ? run_steps(&r) : run_window(&r);
     if (rc < 0)

@@ -123,7 +123,7 @@ static void print_banner(const run_t *r)
     printf("\n");
 }
 
-int run_start(run_t *r, const options_t *o, request_tpl_t *templates, const int num_templates)
+void run_start(run_t *r, const options_t *o, request_tpl_t *templates, const int num_templates)
 {
     memset(r, 0, sizeof(*r));
     r->o             = o;
@@ -155,11 +155,7 @@ int run_start(run_t *r, const options_t *o, request_tpl_t *templates, const int 
         reserve_files(o->num_connections + o->num_threads * 4 + 64);
 
     const int num_threads = o->num_threads;
-    r->ctxs = calloc(num_threads, sizeof(thread_ctx_t));
-    if (!r->ctxs) {
-        fprintf(stderr, "Error: out of memory\n");
-        return -1;
-    }
+    r->ctxs = xcalloc(num_threads, sizeof(thread_ctx_t));
 
     struct timespec epoch_ts;
     clock_gettime(CLOCK_MONOTONIC, &epoch_ts);
@@ -187,7 +183,6 @@ int run_start(run_t *r, const options_t *o, request_tpl_t *templates, const int 
         r->total.tpl_latency = calloc(num_templates, sizeof(latency_hist_t));
         r->total.num_tpl_latency = num_templates;
     }
-    return 0;
 }
 
 void run_join(run_t *r)
@@ -300,6 +295,19 @@ long ms_since(const struct timespec *t0)
     return (now.tv_sec - t0->tv_sec) * 1000L + (now.tv_nsec - t0->tv_nsec) / 1000000L;
 }
 
+double snap_elapsed(const thread_ctx_t *ctxs, const int num_threads,
+                    const struct timespec *opened)
+{
+    struct timespec closed = *opened;
+    for (int i = 0; i < num_threads; i++) {
+        const struct timespec *at = &ctxs[i].worker.snap_at;
+        if (at->tv_sec > closed.tv_sec ||
+            (at->tv_sec == closed.tv_sec && at->tv_nsec > closed.tv_nsec))
+            closed = *at;
+    }
+    return (closed.tv_sec - opened->tv_sec) + (closed.tv_nsec - opened->tv_nsec) / 1e9;
+}
+
 /* Wait for the first `target` connections to settle (become ready, or fail
  * once and retry): at least WARMUP_MIN_MS, then until they all have, for at
  * most warmup_max_sec in all. Returns how many had. A fixed sleep let slow
@@ -341,6 +349,26 @@ void sleep_running(const long ms)
 int thread_share(const int n, const int num_threads, const int i)
 {
     return n / num_threads + (i < n % num_threads ? 1 : 0);
+}
+
+void *xcalloc(const size_t n, const size_t size)
+{
+    void *p = calloc(n, size);
+    if (!p && n && size) {
+        fprintf(stderr, "Error: out of memory\n");
+        exit(1);
+    }
+    return p;
+}
+
+void *xrealloc(void *p, const size_t size)
+{
+    void *q = realloc(p, size);
+    if (!q && size) {
+        fprintf(stderr, "Error: out of memory\n");
+        exit(1);
+    }
+    return q;
 }
 
 /* In WebSocket mode every frame counts as a 2xx. */

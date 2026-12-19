@@ -42,8 +42,8 @@ typedef struct run {
     sess_result_t    sess;
 } run_t;
 
-/* Print the banner and start the workers. -1 when out of memory. */
-int  run_start(run_t *r, const options_t *o, request_tpl_t *templates, int num_templates);
+/* Print the banner and start the workers */
+void run_start(run_t *r, const options_t *o, request_tpl_t *templates, int num_templates);
 
 /* Stop the workers and wait for them; what they hold stays to be read */
 void run_join(run_t *r);
@@ -59,6 +59,9 @@ void ctl_all(thread_ctx_t *ctxs, int num_threads, int bits);
 
 long ms_since(const struct timespec *t0);
 
+/* Seconds from opened until the last worker copied its stats out (snap_at) */
+double snap_elapsed(const thread_ctx_t *ctxs, int num_threads, const struct timespec *opened);
+
 int  wait_settled(thread_ctx_t *ctxs, int num_threads, int target, int warmup_max_sec);
 
 /* Sleep for ms, or until Ctrl-C */
@@ -66,6 +69,10 @@ void sleep_running(long ms);
 
 /* Worker i's share of n connections, split the way -c is */
 int  thread_share(int n, int num_threads, int i);
+
+/* calloc and realloc, which end the run when memory runs out */
+void *xcalloc(size_t n, size_t size);
+void *xrealloc(void *p, size_t size);
 
 /* Responses outside the expected status class (-s) */
 uint64_t unexpected_responses(const worker_stats_t *s, int expected_status);
