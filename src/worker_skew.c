@@ -7,11 +7,17 @@
 __attribute__((noinline, cold))
 void skew_lost(worker_t *w, const int conn_idx)
 {
-    if (w->conns[conn_idx].state == CONN_PARKED)
+    gc_conn_t *c = &w->conns[conn_idx];
+    if (c->state == CONN_PARKED)
         w->quiet_closed++;
     else
         w->busy_closed++;
-    close_conn(w, &w->conns[conn_idx], conn_idx);
+    close_conn(w, c, conn_idx);
+    /* What it still has in flight is stale, as a reconnect makes it: a send
+       fired in the batch that saw the stream end, which fails on the closed
+       socket, or the recv the close cancels would come back here and count
+       it again, as busy */
+    c->gen++;
 }
 
 /* --skew: note the CPU that last answered each active connection, in column

@@ -12,7 +12,8 @@
 #   kept closed    quiet connections the server closes are counted, and never
 #                  reopened; the busy ones keep going
 #   busy closed    after the skew no connection is opened: busy ones the
-#                  server closes are counted and gone, none reopened
+#                  server closes inside the skewed window are counted once
+#                  each and gone, none reopened
 #   keep           --skew-keep 2: two of the server's four CPUs keep their load
 #   active         --skew-active 20: exactly 20 connections stay busy, all on
 #                  the CPUs kept; more than those CPUs hold fails the run
@@ -166,10 +167,20 @@ else
     check "kept closed" 's["connections_quiet"]>0 and s["quiet_closed_by_server"]==s["connections_quiet"] and s["busy_closed_by_server"]==0 and d["reconnects"]==0 and d["errors"]["read"]==0 and d["rps"]>0'
     stop_server
 
-    # ── busy closed: the server closes every connection after 5,000 answers ──
-    start_server capped --procs 4 --max-requests 5000
-    run_json "http://127.0.0.1:$PORT/" -c 64 -t 2 -d 2s --skew-keep 2 --skew-settle 1s
-    check "busy closed" 's["busy_closed_by_server"]>0 and s["busy_closed_by_server"]<=s["connections"]-s["connections_quiet"] and d["reconnects"]==0'
+    # ── busy closed: half a second into the skewed window the server closes
+    #    every connection still sending. Each counts once, as busy, none is
+    #    reopened, and the window measured the traffic before the closes ──
+    start_server capped --procs 4 --close-on-signal 0.5
+    "$GCANNON" "http://127.0.0.1:$PORT/" -c 64 -t 2 -d 2s --skew-keep 2 --skew-settle 1s \
+        --json >"$TMP/run.json" 2>"$TMP/run.err" &
+    gpid=$!
+    for _ in $(seq 1 400); do
+        grep -q '^gcannon: skewed window open' "$TMP/run.err" 2>/dev/null && break
+        sleep 0.05
+    done
+    kill -USR1 "$SERVER" 2>/dev/null
+    wait "$gpid"; rc=$?
+    check "busy closed" 's["busy_closed_by_server"]>0 and s["busy_closed_by_server"]==s["connections"]-s["connections_quiet"] and s["quiet_closed_by_server"]==0 and d["reconnects"]==0 and d["rps"]>0'
     stop_server
 
     # ── cost: the second request moves onto the CPUs kept; nothing goes quiet ──
