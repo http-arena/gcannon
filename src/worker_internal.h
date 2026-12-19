@@ -9,6 +9,7 @@
 #include "worker.h"
 
 #include <errno.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
@@ -194,7 +195,37 @@ static inline uint64_t timespec_diff_us(const struct timespec *start, const stru
     return (uint64_t)(sec * 1000000L + nsec / 1000L);
 }
 
-/* The pace heap's earliest entry, taken off it (pace_push, in worker.c, adds) */
+/* --rate, and --session-rate's think times: a connection's next send waits in
+ * a per-worker min-heap until it is due. Each connection has at most one live
+ * entry; entries left behind by a close or a reschedule are detected when they
+ * reach the top and skipped.
+ *
+ * A copy in each file, out of line: inlined, it changes worker_loop's code,
+ * and shared between files, it starts with a CET landing pad on every call. */
+__attribute__((noinline, unused))
+static void pace_push(worker_t *w, const uint64_t due_ns, const int conn_idx, const uint16_t gen)
+{
+    if (w->pace_len == w->pace_cap) {
+        const int cap = w->pace_cap ? w->pace_cap * 2 : 1024;
+        pace_entry_t *h = realloc(w->pace_heap, (size_t)cap * sizeof(*h));
+        if (!h) {
+            fprintf(stderr, "[w%d] pace heap: out of memory\n", w->id);
+            exit(1);
+        }
+        w->pace_heap = h;
+        w->pace_cap = cap;
+    }
+    int i = w->pace_len++;
+    while (i > 0) {
+        const int parent = (i - 1) / 2;
+        if (w->pace_heap[parent].due_ns <= due_ns) break;
+        w->pace_heap[i] = w->pace_heap[parent];
+        i = parent;
+    }
+    w->pace_heap[i] = (pace_entry_t){ .due_ns = due_ns, .conn_idx = conn_idx, .gen = gen };
+}
+
+/* The pace heap's earliest entry, taken off it */
 static inline pace_entry_t pace_pop(worker_t *w)
 {
     const pace_entry_t top  = w->pace_heap[0];
@@ -270,7 +301,6 @@ static inline void count_connect_error(worker_t *w, const int conn_idx)
 }
 
 /* worker.c */
-void pace_push(worker_t *w, uint64_t due_ns, int conn_idx, uint16_t gen);
 void close_conn(worker_t *w, gc_conn_t *c, int conn_idx);
 void reconnect(worker_t *w, int conn_idx);
 void tls_report(const char *what, const char *why);

@@ -23,31 +23,6 @@ static inline void fire_ws_upgrade(worker_t *w, gc_conn_t *c, const int conn_idx
     c->send_buf   = w->ws_upgrade_buf;
 }
 
-/* --rate: a connection's next send waits in a per-worker min-heap until it is
- * due. Each connection has at most one live entry; entries left behind by a
- * close or a reschedule are detected when they reach the top and skipped. */
-void pace_push(worker_t *w, const uint64_t due_ns, const int conn_idx, const uint16_t gen)
-{
-    if (w->pace_len == w->pace_cap) {
-        const int cap = w->pace_cap ? w->pace_cap * 2 : 1024;
-        pace_entry_t *h = realloc(w->pace_heap, (size_t)cap * sizeof(*h));
-        if (!h) {
-            fprintf(stderr, "[w%d] pace heap: out of memory\n", w->id);
-            exit(1);
-        }
-        w->pace_heap = h;
-        w->pace_cap = cap;
-    }
-    int i = w->pace_len++;
-    while (i > 0) {
-        const int parent = (i - 1) / 2;
-        if (w->pace_heap[parent].due_ns <= due_ns) break;
-        w->pace_heap[i] = w->pace_heap[parent];
-        i = parent;
-    }
-    w->pace_heap[i] = (pace_entry_t){ .due_ns = due_ns, .conn_idx = conn_idx, .gen = gen };
-}
-
 /* Send the request that is due on this connection, or note that it is owed
  * if the previous send has not completed yet (UD_SEND fires it then). */
 static void pace_fire(worker_t *w, gc_conn_t *c, const int conn_idx)
