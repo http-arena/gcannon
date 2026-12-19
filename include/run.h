@@ -13,11 +13,10 @@
    included, stops with it */
 extern volatile int g_running;
 
-/* A worker thread, and what its worker is set up from */
+/* A worker and its thread */
 typedef struct thread_ctx {
-    worker_t     worker;
-    pthread_t    thread;
-    worker_cfg_t cfg;
+    worker_t  worker;
+    pthread_t thread;
 } thread_ctx_t;
 
 /* A run: what it was set up from, its workers, and what it measured */
@@ -26,6 +25,8 @@ typedef struct run {
     request_tpl_t   *templates;
     int              num_templates;
     thread_ctx_t    *ctxs;
+    char            *ws_upgrade;    /* --ws: the upgrade request and the frames, */
+    uint8_t         *ws_frames;     /* which every worker sends */
     uint64_t         epoch_ns;      /* --rate: the clock every schedule is laid on */
     worker_stats_t   total;         /* the window the results describe, or with
                                        --ramp-p99 one step's... */

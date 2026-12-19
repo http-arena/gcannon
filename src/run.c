@@ -23,8 +23,8 @@ static void sigint_handler(int sig)
 static void *worker_thread(void *arg)
 {
     thread_ctx_t *ctx = arg;
-    worker_init(&ctx->worker, &ctx->cfg);
-    if (ctx->cfg.plan)
+    worker_init(&ctx->worker);
+    if (ctx->worker.sess_plan)
         session_loop(&ctx->worker);
     else
         worker_loop(&ctx->worker);
@@ -126,34 +126,47 @@ void run_start(run_t *r, const options_t *o, request_tpl_t *templates, const int
     clock_gettime(CLOCK_MONOTONIC, &epoch_ts);
     r->epoch_ns = (uint64_t)epoch_ts.tv_sec * 1000000000ULL + (uint64_t)epoch_ts.tv_nsec;
 
+    /* --ws: the upgrade request, and -p copies of the frame, which every worker
+       sends. A frame is at most 14 bytes longer than its message. */
+    int upgrade_len = 0, frame_len = 0;
+    if (o->ws_mode) {
+        upgrade_len = ws_build_upgrade_request(NULL, 0, o->host, o->port, o->path);
+        r->ws_upgrade = xcalloc(upgrade_len + 1, 1);
+        ws_build_upgrade_request(r->ws_upgrade, upgrade_len + 1, o->host, o->port, o->path);
+        const int len = (int)strlen(o->ws_message);
+        r->ws_frames = xcalloc((size_t)(len + 14) * o->pipeline_depth, 1);
+        frame_len = ws_build_frame(r->ws_frames, (const uint8_t *)o->ws_message, len);
+        for (int i = 1; i < o->pipeline_depth; i++)
+            memcpy(r->ws_frames + i * frame_len, r->ws_frames, frame_len);
+    }
+
     /* Each thread's share of the connections, -c split as evenly as it goes */
     int conn_offset = 0;
     for (int i = 0; i < num_threads; i++) {
         const int conns = thread_share(o->num_connections, num_threads, i);
         thread_ctx_t *ctx = &r->ctxs[i];
-        ctx->cfg = (worker_cfg_t){
-            .id = i, .addrs = o->addrs, .num_addrs = o->addr_span,
+        ctx->worker = (worker_t){
+            .id = i, .server_addrs = o->addrs, .num_addrs = o->addr_span,
             .templates = templates, .num_templates = num_templates,
             .pipeline_depth = o->pipeline_depth,
             .num_conns = conns, .conn_offset = conn_offset,
             .requests_per_conn = o->requests_per_conn, .expected_status = o->expected_status,
-            .ws_mode = o->ws_mode, .ws_host = o->host, .ws_port = o->port, .ws_path = o->path,
-            .ws_payload = (const uint8_t *)o->ws_message,
-            .ws_payload_len = (int)strlen(o->ws_message),
-            .recv_buf_size = o->recv_buf_size,
-            .cqe_latency = o->cqe_latency, .per_tpl_latency = o->per_tpl_latency,
-            .tls = o->tls, .tls_sni = o->tls_sni,
+            .ws_mode = o->ws_mode, .ws_upgrade_buf = r->ws_upgrade, .ws_upgrade_len = upgrade_len,
+            .ws_frame_buf = r->ws_frames, .ws_frame_len = frame_len,
+            .ws_pipeline_len = frame_len * o->pipeline_depth,
+            .recv_buf_size = o->recv_buf_size, .cqe_latency = o->cqe_latency,
+            .stats.num_tpl_latency = o->per_tpl_latency && num_templates > 1 ? num_templates : 0,
+            .ktls = o->tls, .tls_sni = o->tls_sni,
             .interval_ns = o->interval_ns, .epoch_ns = r->epoch_ns,
             .total_conns = o->num_connections, .connect_limit = o->connect_limit,
-            .conn_target = o->ramp.p99_us ? thread_share(o->ramp.start, num_threads, i)
-                                          : conns,
+            .conn_target = o->ramp.p99_us ? thread_share(o->ramp.start, num_threads, i) : conns,
             .ramp_p99_us = o->ramp.p99_us,
             .spread_slots = o->ramp.p99_us && o->interval_ns > 0,
             .skew_looks = o->skew_on ? SKEW_LOOKS : 0,
             .cost_heavy = o->skew_cost ? o->skew_active : 0,
             .cost_total = o->skew_cost ? o->num_connections : 0,
             .seed = o->seed, .seed_set = o->seed_set, .no_catch_up = o->no_catch_up,
-            .plan = o->sess_on ? &o->sess_plan : NULL, .running = &g_running,
+            .sess_plan = o->sess_on ? &o->sess_plan : NULL, .running = &g_running,
         };
         conn_offset += conns;
         pthread_create(&ctx->thread, NULL, worker_thread, ctx);
@@ -334,6 +347,8 @@ void run_free(run_t *r)
         worker_destroy(&r->ctxs[i].worker);
     free(r->ctxs);
     templates_free(r->templates, r->num_templates);
+    free(r->ws_upgrade);
+    free(r->ws_frames);
     free(r->total.tpl_latency);
     free(r->ramp.steps);
     free(r->sess.steps);
