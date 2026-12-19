@@ -23,14 +23,14 @@ enum {
     CTL_RESET    = 1 << 0,  /* zero the stats: the window opens */
     CTL_SNAPSHOT = 1 << 1,  /* --ramp-p99: copy them to snap, the step's window closed */
     CTL_GROW     = 1 << 2,  /* --ramp-p99: open connections up to conn_target_next */
-    CTL_LOOK     = 1 << 4,  /* --skew: note the CPU that last answered each connection */
-    CTL_QUIET    = 1 << 5,  /* --skew: park the connections main marked in quiet */
-    CTL_SWITCH   = 1 << 6,  /* --skew-cost: the busy ones main picked send the second request,
+    CTL_LOOK     = 1 << 3,  /* --skew: note the CPU that last answered each connection */
+    CTL_QUIET    = 1 << 4,  /* --skew: park the connections main marked in quiet */
+    CTL_SWITCH   = 1 << 5,  /* --skew-cost: the busy ones main picked send the second request,
                                the rest the first */
-    CTL_BURST    = 1 << 7,  /* --skew-cost: send on every response, as without --rate,
+    CTL_BURST    = 1 << 6,  /* --skew-cost: send on every response, as without --rate,
                                while main reads the CPUs... */
-    CTL_PACE     = 1 << 8,  /* ...then back to each connection's own schedule */
-    CTL_STEP     = 1 << 9,  /* --session-rate: sessions arrive at arr_rate_next from now */
+    CTL_PACE     = 1 << 7,  /* ...then back to each connection's own schedule */
+    CTL_STEP     = 1 << 8,  /* --session-rate: sessions arrive at arr_rate_next from now */
 };
 
 typedef struct worker {
