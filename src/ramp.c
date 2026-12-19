@@ -98,14 +98,10 @@ void ramp_print_header(FILE *out)
 void ramp_print_step(FILE *out, const ramp_step_t *st, const uint64_t p99_max_us,
                      const int again)
 {
-    char rps[32], p50[32], p90[32], p99[32], p999[32];
-    format_count(rps, sizeof(rps), (uint64_t)per_sec(st->responses, st->elapsed_sec));
-    format_latency(p50,  sizeof(p50),  st->p50_us);
-    format_latency(p90,  sizeof(p90),  st->p90_us);
-    format_latency(p99,  sizeof(p99),  st->p99_us);
-    format_latency(p999, sizeof(p999), st->p999_us);
+    char col[5][32];
+    format_window(col, &st->win);
     fprintf(out, "  %8d  %9s  %8s  %8s  %8s  %8s",
-            st->connections, rps, p50, p90, p99, p999);
+            st->connections, col[0], col[1], col[2], col[3], col[4]);
     if (st->verdict != RAMP_OK) {
         char why[128];
         ramp_describe(why, sizeof(why), st, p99_max_us);
@@ -127,7 +123,7 @@ void ramp_print_result(const run_t *run)
     if (r->best >= 0) {
         const ramp_step_t *b = &r->steps[r->best];
         char p99[32];
-        format_latency(p99, sizeof(p99), b->p99_us);
+        format_latency(p99, sizeof(p99), b->win.p99_us);
         printf("up to %d connection%s (p99 %s)", b->connections,
                plural((uint64_t)b->connections), p99);
     } else {
@@ -166,8 +162,8 @@ void ramp_print_json(const run_t *run)
                "\"dropped\": %lu, "
                "\"retry\": %s, \"pass\": %s",
                i ? "," : "", st->connections, st->set_up, st->active,
-               st->elapsed_sec, st->responses, per_sec(st->responses, st->elapsed_sec),
-               st->p50_us, st->p90_us, st->p99_us, st->p999_us, st->samples,
+               st->win.sec, st->win.responses, per_sec(st->win.responses, st->win.sec),
+               st->win.p50_us, st->win.p90_us, st->win.p99_us, st->win.p999_us, st->win.samples,
                st->errors, st->unexpected, st->silent, st->dead, st->dropped,
                st->retry ? "true" : "false",
                st->verdict == RAMP_OK ? "true" : "false");
@@ -204,13 +200,7 @@ static ramp_step_t ramp_evaluate(const worker_stats_t *s, const options_t *o,
         .connections = n,
         .set_up      = settled,
         .retry       = retry,
-        .elapsed_sec = elapsed,
-        .responses   = s->responses,
-        .samples     = s->lat.count,
-        .p50_us      = stats_percentile(s, 0.50),
-        .p90_us      = stats_percentile(s, 0.90),
-        .p99_us      = stats_percentile(s, 0.99),
-        .p999_us     = stats_percentile(s, 0.999),
+        .win         = stats_window(s, elapsed),
         .active      = s->conns_active,
         .dead        = s->conns_dead,
         .silent      = s->conns_silent,
@@ -218,15 +208,15 @@ static ramp_step_t ramp_evaluate(const worker_stats_t *s, const options_t *o,
         .unexpected  = unexpected_responses(s, o->expected_status),
         .dropped     = o->requests_per_conn > 0 ? 0 : s->reconnects,   /* -r's are its own */
     };
-    if (st.dead)                    st.verdict = RAMP_SOCKETS;
-    else if (settled < n)           st.verdict = RAMP_SETUP;
-    else if (st.dropped)            st.verdict = RAMP_DROPPED;
-    else if (!st.responses)         st.verdict = RAMP_RESPONSES;
-    else if (st.silent)             st.verdict = RAMP_SILENT;
-    else if (st.unexpected)         st.verdict = RAMP_STATUS;
-    else if (st.errors)             st.verdict = RAMP_ERRORS;
-    else if (st.p99_us > o->ramp.p99_us) st.verdict = RAMP_P99;
-    else                            st.verdict = RAMP_OK;
+    if (st.dead)                             st.verdict = RAMP_SOCKETS;
+    else if (settled < n)                    st.verdict = RAMP_SETUP;
+    else if (st.dropped)                     st.verdict = RAMP_DROPPED;
+    else if (!st.win.responses)              st.verdict = RAMP_RESPONSES;
+    else if (st.silent)                      st.verdict = RAMP_SILENT;
+    else if (st.unexpected)                  st.verdict = RAMP_STATUS;
+    else if (st.errors)                      st.verdict = RAMP_ERRORS;
+    else if (st.win.p99_us > o->ramp.p99_us) st.verdict = RAMP_P99;
+    else                                     st.verdict = RAMP_OK;
     return st;
 }
 
@@ -314,7 +304,7 @@ const worker_stats_t *run_ramp(run_t *r, worker_stats_t *alt)
             if (ok) {
                 /* The step's best window so far: its first to pass, or a lower p99.
                    best keeps it; cur moves to the other buffer */
-                if (!passed || st.p99_us < res->steps[res->best].p99_us) {
+                if (!passed || st.win.p99_us < res->steps[res->best].win.p99_us) {
                     res->best = res->num_steps - 1;
                     best = cur;
                     cur = cur == a ? b : a;
@@ -340,7 +330,7 @@ out:
         return NULL;
     /* The results are the last step that passed, or else the last one */
     const ramp_step_t *st = &res->steps[res->best >= 0 ? res->best : res->num_steps - 1];
-    r->elapsed = st->elapsed_sec;
+    r->elapsed = st->win.sec;
     r->conns = st->connections;
     /* With --rate every connection keeps its pace, so a step of n
        connections was offered n/c of the rate */

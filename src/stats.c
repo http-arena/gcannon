@@ -155,3 +155,12 @@ uint64_t unexpected_responses(const worker_stats_t *s, const int expected_status
        print a nonsense warning instead of a small, believable one. */
     return s->responses > expected ? s->responses - expected : 0;
 }
+
+window_figs_t stats_window(const worker_stats_t *s, const double sec)
+{
+    return (window_figs_t){
+        .sec = sec, .responses = s->responses, .samples = s->lat.count,
+        .p50_us = stats_percentile(s, 0.50), .p90_us = stats_percentile(s, 0.90),
+        .p99_us = stats_percentile(s, 0.99), .p999_us = stats_percentile(s, 0.999),
+    };
+}

@@ -67,6 +67,15 @@ typedef struct worker_stats {
                                       window opened: no response all window */
 } worker_stats_t;
 
+/* What a window measured: its length, its responses, and their latency */
+typedef struct window_figs {
+    double   sec;
+    uint64_t responses, samples;
+    uint64_t p50_us, p90_us, p99_us, p999_us;
+} window_figs_t;
+
+window_figs_t stats_window(const worker_stats_t *s, double sec);
+
 void stats_record_latency(worker_stats_t *s, uint64_t latency_us);
 void hist_record(latency_hist_t *h, uint64_t latency_us);
 void hist_merge(latency_hist_t *dst, const latency_hist_t *src);

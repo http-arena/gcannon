@@ -66,11 +66,10 @@ typedef struct sess_step {
     int            rate;
     int            retry;          /* a later window of a step whose first failed */
     ramp_verdict_t verdict;
-    double         elapsed_sec;
+    window_figs_t  win;
     uint64_t       arrivals, dropped, completed, failed;
     uint64_t       open, silent;
-    uint64_t       requests, responses, samples;
-    uint64_t       p50_us, p90_us, p99_us, p999_us;
+    uint64_t       requests;
     uint64_t       connect_p50_us, connect_p99_us, connect_samples;
     uint64_t       reconnects, retried;
     uint64_t       connect_errors, read_errors;

@@ -36,6 +36,15 @@ void format_bytes(char *buf, size_t sz, double bytes_per_sec)
         snprintf(buf, sz, "%.0fB/s", bytes_per_sec);
 }
 
+void format_window(char col[5][32], const window_figs_t *w)
+{
+    format_count(col[0], 32, (uint64_t)per_sec(w->responses, w->sec));
+    format_latency(col[1], 32, w->p50_us);
+    format_latency(col[2], 32, w->p90_us);
+    format_latency(col[3], 32, w->p99_us);
+    format_latency(col[4], 32, w->p999_us);
+}
+
 /* "  <label>: a,b,c" */
 static void print_counts(const char *label, const uint64_t *counts, const int n)
 {

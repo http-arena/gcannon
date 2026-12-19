@@ -70,15 +70,11 @@ void sess_print_header(FILE *out, const int num_templates)
 
 void sess_print_step(FILE *out, const sess_step_t *st, const uint64_t p99_max_us, const int again)
 {
-    char open[32], rps[32], p50[32], p90[32], p99[32], p999[32];
+    char open[32], col[5][32];
     format_count(open, sizeof(open), st->open);
-    format_count(rps, sizeof(rps), (uint64_t)per_sec(st->responses, st->elapsed_sec));
-    format_latency(p50,  sizeof(p50),  st->p50_us);
-    format_latency(p90,  sizeof(p90),  st->p90_us);
-    format_latency(p99,  sizeof(p99),  st->p99_us);
-    format_latency(p999, sizeof(p999), st->p999_us);
+    format_window(col, &st->win);
     fprintf(out, "  %4d  %8d  %8s  %9s  %8s  %8s  %8s  %8s",
-            st->step, st->rate, open, rps, p50, p90, p99, p999);
+            st->step, st->rate, open, col[0], col[1], col[2], col[3], col[4]);
     if (st->num_tpl > 1) {
         fprintf(out, "  ");
         for (int t = 0; t < st->num_tpl; t++) {
@@ -137,7 +133,7 @@ void sess_print_result(const run_t *run)
     if (r->best >= 0) {
         const sess_step_t *b = &r->steps[r->best];
         char p99[32];
-        format_latency(p99, sizeof(p99), b->p99_us);
+        format_latency(p99, sizeof(p99), b->win.p99_us);
         printf("%s %d new a second (step %d, p99 %s)",
                r->stop == RAMP_END ? "every step passed, up to" : "passed up to",
                b->rate, b->step, p99);
@@ -192,11 +188,11 @@ void sess_print_json(const run_t *run)
                "\"samples\": %lu}, "
                "\"connect_us\": {\"p50\": %lu, \"p99\": %lu, \"samples\": %lu}, "
                "\"per_template\": [",
-               i ? "," : "", st->step, st->rate, st->retry ? "true" : "false", st->elapsed_sec,
+               i ? "," : "", st->step, st->rate, st->retry ? "true" : "false", st->win.sec,
                st->arrivals, st->dropped, st->completed, st->failed,
                st->open, st->silent,
-               st->requests, st->responses, per_sec(st->responses, st->elapsed_sec),
-               st->p50_us, st->p90_us, st->p99_us, st->p999_us, st->samples,
+               st->requests, st->win.responses, per_sec(st->win.responses, st->win.sec),
+               st->win.p50_us, st->win.p90_us, st->win.p99_us, st->win.p999_us, st->win.samples,
                st->connect_p50_us, st->connect_p99_us, st->connect_samples);
         for (int t = 0; t < st->num_tpl; t++)
             printf("%s{\"responses\": %lu, \"latency_us\": {\"p50\": %lu, \"p99\": %lu, "
@@ -330,7 +326,7 @@ static sess_step_t sess_evaluate(const sess_run_t *r, const worker_stats_t *s,
         .step            = r->step,
         .rate            = p->rates[r->step - 1],
         .retry           = retry,
-        .elapsed_sec     = elapsed,
+        .win             = stats_window(s, elapsed),
         .arrivals        = ss->arrivals,
         .dropped         = ss->dropped,
         .completed       = ss->completed,
@@ -338,12 +334,6 @@ static sess_step_t sess_evaluate(const sess_run_t *r, const worker_stats_t *s,
         .open            = ss->open,
         .silent          = ss->silent,
         .requests        = s->requests,
-        .responses       = s->responses,
-        .samples         = s->lat.count,
-        .p50_us          = stats_percentile(s, 0.50),
-        .p90_us          = stats_percentile(s, 0.90),
-        .p99_us          = stats_percentile(s, 0.99),
-        .p999_us         = stats_percentile(s, 0.999),
         .connect_p50_us  = hist_percentile(&ss->connect, 0.50),
         .connect_p99_us  = hist_percentile(&ss->connect, 0.99),
         .connect_samples = ss->connect.count,
@@ -366,17 +356,17 @@ static sess_step_t sess_evaluate(const sess_run_t *r, const worker_stats_t *s,
             st.tpl[t].p99_us  = hist_percentile(&s->tpl_latency[t], 0.99);
             st.tpl[t].p999_us = hist_percentile(&s->tpl_latency[t], 0.999);
         } else {   /* one template: every request is its */
-            st.tpl[t].p50_us  = st.p50_us;
-            st.tpl[t].p99_us  = st.p99_us;
-            st.tpl[t].p999_us = st.p999_us;
+            st.tpl[t].p50_us  = st.win.p50_us;
+            st.tpl[t].p99_us  = st.win.p99_us;
+            st.tpl[t].p999_us = st.win.p999_us;
         }
     }
     if (st.dropped)                                  st.verdict = RAMP_DROPPED;
-    else if (!st.responses)                          st.verdict = RAMP_RESPONSES;
+    else if (!st.win.responses)                      st.verdict = RAMP_RESPONSES;
     else if (st.silent)                              st.verdict = RAMP_SILENT;
     else if (st.unexpected)                          st.verdict = RAMP_STATUS;
     else if (st.connect_errors || st.read_errors)    st.verdict = RAMP_ERRORS;
-    else if (p->p99_us && st.p99_us > p->p99_us)     st.verdict = RAMP_P99;
+    else if (p->p99_us && st.win.p99_us > p->p99_us) st.verdict = RAMP_P99;
     else                                             st.verdict = RAMP_OK;
     return st;
 }
@@ -490,7 +480,7 @@ const worker_stats_t *run_sessions(run_t *r, worker_stats_t *alt)
     if (shown) {
         /* The results are the window that passed last, or else the last one */
         const sess_result_t *res = &r->sess;
-        r->elapsed = res->steps[res->best >= 0 ? res->best : res->num_steps - 1].elapsed_sec;
+        r->elapsed = res->steps[res->best >= 0 ? res->best : res->num_steps - 1].win.sec;
     }
     return shown;
 }

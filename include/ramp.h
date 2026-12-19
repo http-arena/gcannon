@@ -41,10 +41,7 @@ typedef struct ramp_step {
     int            set_up;        /* ...of which settled before the window opened */
     int            retry;         /* the second window of a step whose first failed */
     ramp_verdict_t verdict;
-    double         elapsed_sec;
-    uint64_t       responses;
-    uint64_t       samples;
-    uint64_t       p50_us, p90_us, p99_us, p999_us;
+    window_figs_t  win;
     uint64_t       active;        /* connections open when the window closed */
     uint64_t       dead;          /* see conns_dead */
     uint64_t       silent;        /* see conns_silent */
