@@ -6,21 +6,20 @@
 #include "stats.h"
 
 struct ramp_result;
-struct timeline;
 struct skew_result;
 struct sess_result;
 
 void stats_print(const worker_stats_t *s, double elapsed_sec, int num_templates,
                  int ws_mode);
-/* ramp is NULL except for --ramp-p99, whose steps it adds; timeline likewise
-   for --ramp-up and --idle, skew for --skew and sessions for --session-rate */
+/* ramp is NULL except for --ramp-p99, whose steps it adds; skew likewise for
+   --skew and sessions for --session-rate */
 void stats_print_json(const worker_stats_t *s, double elapsed_sec,
                       int num_templates, int ws_mode,
                       const char *target, int num_connections, int num_threads,
                       int pipeline_depth, int duration_sec, double target_rate,
                       int no_catch_up,
-                      const struct ramp_result *ramp, const struct timeline *timeline,
-                      const struct skew_result *skew, const struct sess_result *sessions);
+                      const struct ramp_result *ramp, const struct skew_result *skew,
+                      const struct sess_result *sessions);
 /* --rate only: target vs achieved rate, schedule lag (and with --no-catch-up the
    slots skipped), connections still open */
 void stats_print_rate(const worker_stats_t *s, double elapsed_sec,

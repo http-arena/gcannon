@@ -251,7 +251,7 @@ int run_skew(run_t *r)
         /* Until the skew, --skew-active connections send the second request */
         int fleet = 0;
         for (int i = 0; i < num_threads; i++)
-            fleet += ctxs[i].worker.num_active;
+            fleet += ctxs[i].worker.num_conns;
         const double each = res->even_sec * 1e9 / (double)ctxs[0].worker.interval_ns;
         skew_tpl_fill(&res->even_tpl[0], even, 0, (fleet - res->active) * each);
         skew_tpl_fill(&res->even_tpl[1], even, 1, res->active * each);
@@ -268,7 +268,7 @@ int run_skew(run_t *r)
        to 250 ms. */
     int conns = 0;
     for (int i = 0; i < num_threads; i++)
-        conns += ctxs[i].worker.num_active;
+        conns += ctxs[i].worker.num_conns;
     long gap_ms = (long)(2000.0 * conns / res->even_rps);
     if (gap_ms < 20)  gap_ms = 20;
     if (gap_ms > 250) gap_ms = 250;
@@ -300,7 +300,7 @@ int run_skew(run_t *r)
     uint64_t hits_sum = 0, valid_sum = 0;
     for (int t = 0, j = 0; t < num_threads; t++) {
         const worker_t *w = &ctxs[t].worker;
-        for (int i = 0; i < w->num_active; i++, j++) {
+        for (int i = 0; i < w->num_conns; i++, j++) {
             int hits, valid;
             int cpu = skew_mode(&w->look_cpu[(size_t)i * SKEW_LOOKS], server_cpus, &hits, &valid);
             if (cpu >= SKEW_CPUS) cpu = -1;   /* past what is counted: not placed */
@@ -395,7 +395,7 @@ int run_skew(run_t *r)
        repeated), which --skew-active takes its busy ones from */
     int *ord_t = xcalloc(conns, sizeof(int)), *ord_i = xcalloc(conns, sizeof(int));
     for (int t = 0, j = 0; t < num_threads; t++)
-        for (int i = 0; i < ctxs[t].worker.num_active; i++, j++) {
+        for (int i = 0; i < ctxs[t].worker.num_conns; i++, j++) {
             ord_t[j] = t;
             ord_i[j] = i;
         }
@@ -409,7 +409,7 @@ int run_skew(run_t *r)
     }
     int *offset = xcalloc(num_threads, sizeof(int));
     for (int t = 1; t < num_threads; t++)
-        offset[t] = offset[t - 1] + ctxs[t - 1].worker.num_active;
+        offset[t] = offset[t - 1] + ctxs[t - 1].worker.num_conns;
     for (int j = 0; j < conns; j++) {
         worker_t *w = &ctxs[ord_t[j]].worker;
         const int i = ord_i[j];
@@ -428,7 +428,7 @@ int run_skew(run_t *r)
     /* A worker unmarks the ones it couldn't park (reopening just then) */
     for (int t = 0; t < num_threads; t++) {
         const worker_t *w = &ctxs[t].worker;
-        for (int i = 0; i < w->num_active; i++)
+        for (int i = 0; i < w->num_conns; i++)
             res->conns_quiet += w->quiet[i];
     }
     free(count); free(sizes); free(server); free(keep); free(core_kept); free(place);

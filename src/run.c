@@ -80,15 +80,10 @@ static void print_banner(const run_t *r)
         inet_ntop(AF_INET, &o->addrs[o->addr_span - 1].sin_addr, last, sizeof(last));
         printf("  Addresses: %s - %s (%d)\n", first, last, o->addr_span);
     }
-    if (o->slot_ns)
-        printf("  Rate:      %.0f req/s, over whichever active connections are open\n",
-               o->rate);
-    else if (o->rate > 0)
+    if (o->rate > 0)
         printf("  Rate:      %.0f req/s, one request per connection every %.3fs%s\n",
                o->rate, o->interval_ns / 1e9,
                o->no_catch_up ? ", missed ones skipped" : "");
-    if (o->timeline_on)
-        timeline_print_plan(&r->tl);
     if (o->ramp.p99_us)
         ramp_print_plan(o->ramp.start, o->ramp.factor, o->ramp.increment, o->ramp.p99_us);
     if (o->skew_on)
@@ -107,11 +102,6 @@ void run_start(run_t *r, const options_t *o, request_tpl_t *templates, const int
     r->num_templates = num_templates;
     r->conns         = o->num_connections;
     r->rate          = o->rate;
-    r->tl = (timeline_t){
-        .total_conns = o->num_connections, .num_active = o->num_active,
-        .num_idle = o->num_idle, .floor = o->floor_conns,
-        .ramp_sec = o->ramp_up_set ? o->ramp_up_sec : 0,
-    };
     r->skew = (skew_result_t){
         .share_pct = o->skew_pct, .keep = o->skew_keep, .active = o->skew_active,
         .settle_sec = o->skew_settle_sec, .server_cpus = o->skew_cpus, .cost = o->skew_cost,
@@ -122,12 +112,11 @@ void run_start(run_t *r, const options_t *o, request_tpl_t *templates, const int
     signal(SIGINT, sigint_handler);
     signal(SIGPIPE, SIG_IGN);
 
-    /* --ramp-up, --idle and --session-rate open connections inside the
-       measured window, and the kernel grows the file table as they do: with
-       several threads sharing it, that waits out an RCU grace period, 5-15 ms
-       at each power of two, inside a worker. Grow it once now, while there is
-       one thread. */
-    if (o->timeline_on || o->sess_on)
+    /* --session-rate opens connections inside the measured window, and the
+       kernel grows the file table as they do: with several threads sharing it,
+       that waits out an RCU grace period, 5-15 ms at each power of two, inside
+       a worker. Grow it once now, while there is one thread. */
+    if (o->sess_on)
         reserve_files(o->num_connections + o->num_threads * 4 + 64);
 
     const int num_threads = o->num_threads;
@@ -138,12 +127,9 @@ void run_start(run_t *r, const options_t *o, request_tpl_t *templates, const int
     r->epoch_ns = (uint64_t)epoch_ts.tv_sec * 1000000000ULL + (uint64_t)epoch_ts.tv_nsec;
 
     /* Each thread's share of the connections, -c split as evenly as it goes */
-    int conn_offset = 0, active_offset = 0;
+    int conn_offset = 0;
     for (int i = 0; i < num_threads; i++) {
         const int conns = thread_share(o->num_connections, num_threads, i);
-        const int active = thread_share(o->num_active, num_threads, i);
-        const int ramp_floor = o->ramp_up_set ? thread_share(o->floor_conns, num_threads, i)
-                                              : active;
         thread_ctx_t *ctx = &r->ctxs[i];
         ctx->cfg = (worker_cfg_t){
             .id = i, .addrs = o->addrs, .num_addrs = o->addr_span,
@@ -160,14 +146,8 @@ void run_start(run_t *r, const options_t *o, request_tpl_t *templates, const int
             .interval_ns = o->interval_ns, .epoch_ns = r->epoch_ns,
             .total_conns = o->num_connections, .connect_limit = o->connect_limit,
             .conn_target = o->ramp.p99_us ? thread_share(o->ramp.start, num_threads, i)
-                                          : ramp_floor,
+                                          : conns,
             .ramp_p99_us = o->ramp.p99_us,
-            .num_active = active, .active_offset = active_offset,
-            .total_active = o->num_active, .ramp_floor = ramp_floor,
-            .ramp_up_ns = (uint64_t)o->ramp_up_sec * 1000000000ULL * o->ramp_up_set,
-            .ramp_frac = (i + 0.5) / num_threads,
-            .slot_ns = o->slot_ns,
-            .slot_base_ns = r->epoch_ns + (uint64_t)(o->slot_ns * (i / (double)num_threads)),
             .spread_slots = o->ramp.p99_us && o->interval_ns > 0,
             .skew_looks = o->skew_on ? SKEW_LOOKS : 0,
             .cost_heavy = o->skew_cost ? o->skew_active : 0,
@@ -176,7 +156,6 @@ void run_start(run_t *r, const options_t *o, request_tpl_t *templates, const int
             .plan = o->sess_on ? &o->sess_plan : NULL, .running = &g_running,
         };
         conn_offset += conns;
-        active_offset += active;
         pthread_create(&ctx->thread, NULL, worker_thread, ctx);
     }
 
@@ -212,7 +191,7 @@ int run_steps(run_t *r)
     return -1;
 }
 
-/* The plain run, --skew and the --idle and --ramp-up timeline: a warmup, then
+/* The plain run and --skew: a warmup, then
    one window of -d. -1 to report it, or else the exit code. */
 int run_window(run_t *r)
 {
@@ -221,11 +200,11 @@ int run_window(run_t *r)
     const int num_threads = o->num_threads;
 
     /* Warmup: until every connection is set up (wait_settled) */
-    const int settled = wait_settled(ctxs, num_threads, o->floor_conns, o->warmup_max_sec);
-    if (settled < o->floor_conns && g_running)
+    const int settled = wait_settled(ctxs, num_threads, o->num_connections, o->warmup_max_sec);
+    if (settled < o->num_connections && g_running)
         fprintf(stderr, "Warning: %d of %d connections still not set up after "
                         "%ds of warmup; measuring anyway\n",
-                o->floor_conns - settled, o->floor_conns, o->warmup_max_sec);
+                o->num_connections - settled, o->num_connections, o->warmup_max_sec);
 
     /* --settle: keep the load running this much longer once every connection
      * is up, and only then open the window. A fleet of millions takes a
@@ -252,7 +231,7 @@ int run_window(run_t *r)
      * own thread; memset-ing them here would race with the workers still
      * incrementing those same counters (a data race / undefined behavior).
      * The clock starts once every worker has. */
-    ctl_all(ctxs, num_threads, CTL_RESET | (o->timeline_on ? CTL_RAMP : 0));
+    ctl_all(ctxs, num_threads, CTL_RESET);
 
     if (!g_running) {
         /* Ctrl-C before the clock started. Nothing was measured, so there is
@@ -273,13 +252,8 @@ int run_window(run_t *r)
     struct timespec start_time;
     clock_gettime(CLOCK_MONOTONIC, &start_time);
 
-    timeline_run_t timeline = {0};
-    if (o->timeline_on) {
-        run_timeline(r, &timeline, &start_time);
-    } else {
-        for (int ticks = 0; g_running && ticks < o->duration_sec; ticks++)
-            nanosleep(&(struct timespec){ .tv_sec = 1, .tv_nsec = 0 }, NULL);
-    }
+    for (int ticks = 0; g_running && ticks < o->duration_sec; ticks++)
+        nanosleep(&(struct timespec){ .tv_sec = 1, .tv_nsec = 0 }, NULL);
     /* --rate: the window is over but every connection is still open; what a
        wrapper samples now excludes the teardown (a million closes) below */
     if (o->rate > 0)
@@ -304,9 +278,6 @@ int run_window(run_t *r)
     r->elapsed = (end_time.tv_sec - start_time.tv_sec)
                + (end_time.tv_nsec - start_time.tv_nsec) / 1e9;
 
-    if (o->timeline_on)
-        timeline_end(r, &timeline);
-
     for (int i = 0; i < num_threads; i++)
         stats_merge(&r->total, &ctxs[i].worker.stats);
     if (o->skew_on)
@@ -328,16 +299,14 @@ int run_report(run_t *r)
                          target, r->conns, o->num_threads,
                          o->pipeline_depth, o->duration_sec, r->rate, o->no_catch_up,
                          o->ramp.p99_us ? &r->ramp : NULL,
-                         o->timeline_on ? &r->tl : NULL,
                          o->skew_on ? &r->skew : NULL,
                          o->sess_on ? &r->sess : NULL);
     } else {
         stats_print(&r->total, r->elapsed, r->num_templates, o->ws_mode);
         if (o->rate > 0) stats_print_rate(&r->total, r->elapsed, r->rate,
-                                          o->ramp.p99_us ? r->conns : o->num_active,
+                                          r->conns,
                                           o->no_catch_up);
         if (o->ramp.p99_us) ramp_print_result(&r->ramp);
-        if (o->timeline_on) timeline_print_result(&r->tl);
         if (o->skew_on) skew_print_result(&r->skew);
         if (o->sess_on) sess_print_result(&r->sess);
     }
@@ -367,8 +336,6 @@ void run_free(run_t *r)
     templates_free(r->templates, r->num_templates);
     free(r->total.tpl_latency);
     free(r->ramp.steps);
-    free(r->tl.rows);
-    free(r->tl.merged);
     free(r->sess.steps);
     free(r->sess.rows);
 }

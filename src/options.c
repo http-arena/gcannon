@@ -70,27 +70,6 @@ static int parse_ramp_step(const char *s, double *factor, int *increment)
     return -1;
 }
 
-/* "900000" -> the count, "90%" -> that share of -c once it is known */
-static int parse_idle(const char *s, int *count, double *pct)
-{
-    char *end;
-    errno = 0;
-    *count = -1;
-    *pct = 0;
-    const double v = strtod(s, &end);
-    if (end == s || errno || !(v > 0))
-        return -1;
-    if (strcmp(end, "%") == 0) {
-        if (v > 100) return -1;
-        *pct = v;
-        return 0;
-    }
-    if (*end != '\0' || v > INT_MAX || v != (double)(long)v)
-        return -1;
-    *count = (int)v;
-    return 0;
-}
-
 /* "50%" or "50": the share of the server's CPUs whose connections go quiet */
 static int parse_skew(const char *s, double *pct)
 {
@@ -329,16 +308,6 @@ static int parse_args(options_t *o, const int argc, char **argv)
         } else if (strcmp(argv[i], "--ramp") == 0 && i + 1 < argc) {
             o->ramp.start = atoi(argv[++i]);
             o->ramp_start_set = 1;
-        } else if (strcmp(argv[i], "--idle") == 0 && i + 1 < argc) {
-            if (parse_idle(argv[++i], &o->idle_count, &o->idle_pct) < 0) {
-                fprintf(stderr, "Error: --idle takes a number of connections or a "
-                                "percentage of -c, like 900000 or 90%% (got '%s')\n", argv[i]);
-                return 1;
-            }
-            o->idle_set = 1;
-        } else if (strcmp(argv[i], "--ramp-up") == 0 && i + 1 < argc) {
-            o->ramp_up_sec = parse_duration(argv[++i]);
-            o->ramp_up_set = 1;
         } else if (strcmp(argv[i], "--ramp-step") == 0 && i + 1 < argc) {
             if (parse_ramp_step(argv[++i], &o->ramp.factor, &o->ramp.increment) < 0) {
                 fprintf(stderr, "Error: --ramp-step takes x<factor> above 1 or "
@@ -399,7 +368,6 @@ static int parse_args(options_t *o, const int argc, char **argv)
                             "[--addr-span <n>] [--connect-limit <n>] "
                             "[--warmup-max <duration>] [--settle <duration>] "
                             "[--ramp-p99 <latency> [--ramp <conns>] [--ramp-step x2|+<n>] [--ramp-tries <n>]] "
-                            "[--idle <conns>|<n>%%] [--ramp <conns> --ramp-up <duration>] "
                             "[--skew <n>%%|--skew-keep <n> [--skew-active <n> [--skew-cost]] "
                             "[--skew-settle <duration>] [--skew-cpus <list>]] "
                             "[--session-rate <r1,r2,...> --session-requests <n|lo-hi:w,...> "
@@ -481,8 +449,7 @@ static int check_sessions(options_t *o)
         return 0;
 
     const char *other = o->rate > 0 ? "--rate" : o->requests_per_conn > 0 ? "-r"
-                      : o->ws_mode ? "--ws" : o->idle_set ? "--idle"
-                      : o->ramp_up_set ? "--ramp-up" : o->ramp_start_set ? "--ramp"
+                      : o->ws_mode ? "--ws" : o->ramp_start_set ? "--ramp"
                       : o->ramp_step_set ? "--ramp-step" : o->skew_pct > 0 ? "--skew"
                       : o->skew_keep > 0 ? "--skew-keep"
                       : o->connect_limit_set ? "--connect-limit"
@@ -563,14 +530,9 @@ static int check_pace(const options_t *o)
         return -1;
     }
     /* --no-catch-up changes how a connection's own schedule goes on after a late
-       answer; with --ramp-up a thread's requests go to whichever connection is
-       free, and none has a schedule of its own */
+       answer */
     if (o->no_catch_up && o->rate <= 0) {
         fprintf(stderr, "Error: --no-catch-up needs --rate\n");
-        return -1;
-    }
-    if (o->no_catch_up && o->ramp_up_set) {
-        fprintf(stderr, "Error: --no-catch-up cannot be combined with --ramp-up\n");
         return -1;
     }
     if (o->addr_span < 1 || o->addr_span > 65536) {
@@ -593,84 +555,6 @@ static int check_pace(const options_t *o)
     return 0;
 }
 
-/* --idle: -c counts them too, and what is left carries the load. --ramp-up
-   opens the rest of the connections, the idle ones included, inside the
-   measured window, after a floor of active ones. */
-static int check_timeline(options_t *o)
-{
-    if (o->idle_set) {
-        o->num_idle = o->idle_pct > 0 ? (int)(o->num_connections * o->idle_pct / 100.0 + 0.5)
-                                      : o->idle_count;
-        if (o->num_idle < 1) {
-            fprintf(stderr, "Error: --idle comes to no connections out of -c (%d)\n",
-                    o->num_connections);
-            return -1;
-        }
-        if (o->ws_mode || o->ramp.p99_us) {
-            fprintf(stderr, "Error: --idle cannot be combined with %s\n",
-                    o->ws_mode ? "--ws" : "--ramp-p99");
-            return -1;
-        }
-        if (o->num_connections - o->num_idle < o->num_threads) {
-            fprintf(stderr, "Error: --idle (%d) leaves %d of -c (%d) active, fewer than -t "
-                            "(%d); every thread needs at least one\n",
-                    o->num_idle, o->num_connections - o->num_idle, o->num_connections,
-                    o->num_threads);
-            return -1;
-        }
-    }
-    o->num_active = o->num_connections - o->num_idle;
-
-    if (!o->ramp.p99_us && !o->ramp_up_set && o->ramp_start_set) {
-        fprintf(stderr, "Error: --ramp needs --ramp-p99 or --ramp-up\n");
-        return -1;
-    }
-    if (!o->ramp.p99_us && o->ramp_step_set) {
-        fprintf(stderr, "Error: --ramp-step needs --ramp-p99\n");
-        return -1;
-    }
-    if (!o->ramp.p99_us && o->ramp_tries_set && !o->sess_on) {
-        fprintf(stderr, "Error: --ramp-tries needs --ramp-p99\n");
-        return -1;
-    }
-    if (o->ramp_up_set) {
-        if (o->ramp.p99_us || o->ws_mode) {
-            fprintf(stderr, "Error: --ramp-up cannot be combined with %s\n",
-                    o->ramp.p99_us ? "--ramp-p99" : "--ws");
-            return -1;
-        }
-        if (o->ramp_up_sec < 1) {
-            fprintf(stderr, "Error: --ramp-up must be at least 1 second (got %d)\n",
-                    o->ramp_up_sec);
-            return -1;
-        }
-        if (!o->ramp_start_set) {
-            fprintf(stderr, "Error: --ramp-up needs --ramp <n>, the active connections that "
-                            "open first\n");
-            return -1;
-        }
-        if (o->ramp.start < o->num_threads) {
-            fprintf(stderr, "Error: --ramp (%d) must be at least -t (%d); every "
-                            "thread needs at least one connection\n",
-                    o->ramp.start, o->num_threads);
-            return -1;
-        }
-        if (o->ramp.start > o->num_active) {
-            fprintf(stderr, "Error: --ramp (%d) must not be above the %d active connections\n",
-                    o->ramp.start, o->num_active);
-            return -1;
-        }
-        if (o->ramp_up_sec > o->duration_sec) {
-            fprintf(stderr, "Error: --ramp-up (%ds) must not be longer than -d (%ds), the "
-                            "window it runs inside\n", o->ramp_up_sec, o->duration_sec);
-            return -1;
-        }
-    }
-    o->timeline_on = o->idle_set || o->ramp_up_set;
-    o->floor_conns = o->ramp_up_set ? o->ramp.start : o->num_active;
-    return 0;
-}
-
 /* --ramp-p99: -c is the ceiling and -d each step's window. With --rate, every
    connection keeps the pace -c and --rate give it - one request every c/rate - so
    a step of n connections offers n/c of the rate, and the slots are laid out so
@@ -679,6 +563,18 @@ static int check_timeline(options_t *o)
 static int check_ramp(options_t *o)
 {
     ramp_plan_t *r = &o->ramp;
+    if (!r->p99_us && o->ramp_start_set) {
+        fprintf(stderr, "Error: --ramp needs --ramp-p99\n");
+        return -1;
+    }
+    if (!r->p99_us && o->ramp_step_set) {
+        fprintf(stderr, "Error: --ramp-step needs --ramp-p99\n");
+        return -1;
+    }
+    if (!r->p99_us && o->ramp_tries_set && !o->sess_on) {
+        fprintf(stderr, "Error: --ramp-tries needs --ramp-p99\n");
+        return -1;
+    }
     if (!r->p99_us)
         return 0;
     if (!o->ramp_start_set)
@@ -735,9 +631,8 @@ static int check_skew(options_t *o)
     if (!o->skew_on)
         return 0;
     /* --skew-cost changes what is sent, not whether, so it takes --rate */
-    const char *other = o->rate > 0 && !o->skew_cost ? "--rate" : o->idle_set ? "--idle"
-                      : o->ramp.p99_us ? "--ramp-p99" : o->ramp_up_set ? "--ramp-up"
-                      : o->ws_mode ? "--ws"
+    const char *other = o->rate > 0 && !o->skew_cost ? "--rate"
+                      : o->ramp.p99_us ? "--ramp-p99" : o->ws_mode ? "--ws"
                       : o->requests_per_conn > 0 ? "-r" : NULL;
     if (other) {
         fprintf(stderr, "Error: %s cannot be combined with %s\n", o->skew_flag, other);
@@ -783,28 +678,21 @@ int options_parse(options_t *o, const int argc, char **argv)
         .num_connections = 100, .num_threads = 1, .duration_sec = 10, .pipeline_depth = 1,
         .expected_status = 200, .recv_buf_size = RECV_BUF_SIZE_DEFAULT, .addr_span = 1,
         .warmup_max_sec = WARMUP_MAX_MS / 1000, .ramp = { .factor = 2.0, .tries = 2 },
-        .idle_count = -1, .skew_settle_sec = 10, .ws_message = "hello",
+        .skew_settle_sec = 10, .ws_message = "hello",
         .path = "/", .port = 80, .addr = { .sin_family = AF_INET },
     };
     const int rc = parse_args(o, argc, argv);
     if (rc >= 0)
         return rc;
     if (check_counts(o) < 0 || check_sessions(o) < 0 || check_pace(o) < 0 ||
-        check_timeline(o) < 0 || check_ramp(o) < 0 || check_skew(o) < 0 ||
-        check_buffers(o) < 0)
+        check_ramp(o) < 0 || check_skew(o) < 0 || check_buffers(o) < 0)
         return 1;
 
     /* --rate: each connection sends once per interval, so together they send
        at the rate asked for */
     if (o->rate > 0) {
-        o->interval_ns = (uint64_t)((double)o->num_active * 1e9 / o->rate);
+        o->interval_ns = (uint64_t)((double)o->num_connections * 1e9 / o->rate);
         if (o->interval_ns == 0) o->interval_ns = 1;
-    }
-    /* ...but with --ramp-up the active connections come and go, so each thread
-       has its own share of the rate to send on whichever are open */
-    if (o->rate > 0 && o->ramp_up_set) {
-        o->slot_ns = (uint64_t)(o->num_threads * 1e9 / o->rate);
-        if (o->slot_ns == 0) o->slot_ns = 1;
     }
     return -1;
 }

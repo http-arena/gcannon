@@ -5,7 +5,7 @@ LDFLAGS = -luring -lpthread -lssl -lcrypto -lm
 BUILDDIR = build
 
 SRC      = src/main.c src/options.c src/templates.c src/run.c \
-           src/report.c src/ramp.c src/sessions.c src/skew.c src/timeline.c \
+           src/report.c src/ramp.c src/sessions.c src/skew.c \
            src/worker.c src/worker_session.c src/worker_skew.c \
            src/http.c src/ws.c src/stats.c src/ktls.c
 OBJ      = $(patsubst src/%.c,$(BUILDDIR)/%.o,$(SRC))

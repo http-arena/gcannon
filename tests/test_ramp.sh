@@ -38,7 +38,7 @@
 #                  the results are its window with the lowest p99, which
 #                  ramp.best names
 #   tries 1        --ramp-tries 1: a failing step is not measured again
-#   arg errors     --ramp needs --ramp-p99 or --ramp-up, --ramp-step and
+#   arg errors     --ramp, --ramp-step and
 #                  --ramp-tries need --ramp-p99, which needs a unit, stays under
 #                  5s; --ramp sits between -t and -c;
 #                  --ramp-step takes x<factor> or +<n>; --ramp-tries 1 to 10
@@ -361,7 +361,7 @@ check_err() {
     fi
 }
 U="http://127.0.0.1:1/"
-check_err "ramp alone"          "needs --ramp-p99 or --ramp-up"   "$U" -c 8 -t 1 -d 1s --ramp 2
+check_err "ramp alone"          "--ramp needs --ramp-p99"         "$U" -c 8 -t 1 -d 1s --ramp 2
 check_err "ramp-step alone"     "needs --ramp-p99"   "$U" -c 8 -t 1 -d 1s --ramp-step x2
 check_err "ramp-tries alone"    "ramp-tries needs --ramp-p99"   "$U" -c 8 -t 1 -d 1s --ramp-tries 3
 check_err "ramp-tries 0"        "from 1 to 10 (got '0')"        "$U" -c 8 -t 1 -d 1s --ramp-p99 5ms --ramp-tries 0

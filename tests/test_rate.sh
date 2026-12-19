@@ -19,7 +19,7 @@
 #                      top of the duration, and the window still holds the rate
 #   arg errors         --rate refuses -p > 1, -r, a non-positive rate, and
 #                      --addr-span/--connect-limit/--settle refuse nonsense;
-#                      --no-catch-up needs --rate and refuses --ramp-up
+#                      --no-catch-up needs --rate
 #   closed loop        without --rate the output carries no rate lines
 #
 # Run: make test-integration (or run this script directly)
@@ -222,8 +222,6 @@ check_err "addr-span 0"         "addr-span"         "http://127.0.0.1:1/" -c 4 -
 check_err "connect-limit -1"    "connect-limit"     "http://127.0.0.1:1/" -c 4 -t 1 -d 1s --connect-limit -1
 check_err "settle -1"           "settle"            "http://127.0.0.1:1/" -c 4 -t 1 -d 1s --settle -1
 check_err "no catch-up alone"   "--no-catch-up needs --rate" "http://127.0.0.1:1/" -c 4 -t 1 -d 1s --no-catch-up
-check_err "no catch-up ramp-up" "--no-catch-up cannot be combined with --ramp-up" \
-    "http://127.0.0.1:1/" -c 8 -t 2 -d 2s --rate 100 --no-catch-up --ramp 4 --ramp-up 1s
 
 # ── closed loop: no rate lines unless --rate ──
 out="$("$GCANNON" "http://127.0.0.1:$ANY_PORT/" -c 8 -t 1 -d 1s 2>&1)"

@@ -148,58 +148,6 @@ void stats_copy(worker_stats_t *dst, const worker_stats_t *src)
     }
 }
 
-void idle_age_record(idle_stats_t *s, const uint64_t age_us)
-{
-    if (!s->age_count || age_us < s->age_min_us) s->age_min_us = age_us;
-    if (!s->age_count || age_us > s->age_max_us) s->age_max_us = age_us;
-    s->age_count++;
-    const uint64_t bucket = age_us / IDLE_AGE_STEP_US;
-    if (bucket < IDLE_AGE_BUCKETS) s->age_hist[bucket]++;
-    else                           s->age_overflow++;
-}
-
-/* The age under which pct of the closes fell, within 100 ms. */
-uint64_t idle_age_percentile(const idle_stats_t *s, const double pct)
-{
-    if (!s->age_count) return 0;
-    const uint64_t target = (uint64_t)(s->age_count * pct);
-    uint64_t cumulative = 0;
-    for (int i = 0; i < IDLE_AGE_BUCKETS; i++) {
-        cumulative += s->age_hist[i];
-        if (cumulative > target) {
-            uint64_t us = (uint64_t)i * IDLE_AGE_STEP_US + IDLE_AGE_STEP_US / 2;
-            if (us < s->age_min_us) us = s->age_min_us;
-            if (us > s->age_max_us) us = s->age_max_us;
-            return us;
-        }
-    }
-    return s->age_max_us;
-}
-
-void idle_stats_merge(idle_stats_t *dst, const idle_stats_t *src)
-{
-    dst->c.opened         += src->c.opened;
-    dst->c.answered       += src->c.answered;
-    dst->c.open_now       += src->c.open_now;
-    dst->c.closed         += src->c.closed;
-    dst->c.failed         += src->c.failed;
-    dst->c.connect_errors += src->c.connect_errors;
-    dst->c.read_errors    += src->c.read_errors;
-    dst->c.bad_status     += src->c.bad_status;
-    dst->c.unsolicited    += src->c.unsolicited;
-    if (src->age_count) {
-        if (!dst->age_count || src->age_min_us < dst->age_min_us)
-            dst->age_min_us = src->age_min_us;
-        if (!dst->age_count || src->age_max_us > dst->age_max_us)
-            dst->age_max_us = src->age_max_us;
-        dst->age_count += src->age_count;
-    }
-    for (int i = 0; i < IDLE_AGE_BUCKETS; i++)
-        dst->age_hist[i] += src->age_hist[i];
-    dst->age_overflow += src->age_overflow;
-    hist_merge(&dst->first, &src->first);
-}
-
 worker_stats_t *stats_new(const int num_templates)
 {
     worker_stats_t *s = calloc(1, sizeof(*s));

@@ -29,8 +29,7 @@ typedef struct options {
     int         expected_status;
     double      rate;                 /* --rate: total req/s; 0 = closed loop */
     int         no_catch_up;          /* --no-catch-up: a late connection skips what it missed */
-    uint64_t    interval_ns;          /* --rate: each connection sends once per interval... */
-    uint64_t    slot_ns;              /* ...or with --ramp-up, each thread once per slot */
+    uint64_t    interval_ns;          /* --rate: each connection sends once per interval */
     int         connect_limit;        /* first attempts in flight per thread (for https,
                                          through the handshake) */
     int         warmup_max_sec;
@@ -44,13 +43,6 @@ typedef struct options {
     int         json_mode;
 
     ramp_plan_t ramp;                 /* --ramp-p99; x2 unless --ramp-step */
-    int         ramp_up_sec;          /* --ramp-up */
-    int         idle_count;           /* --idle: a count... */
-    double      idle_pct;             /* ...or a share of -c */
-    int         num_idle;             /* what --idle comes to; -c less these is... */
-    int         num_active;           /* ...the connections that carry the load */
-    int         floor_conns;          /* those open as the window starts */
-    int         timeline_on;          /* --idle or --ramp-up */
 
     double      skew_pct;             /* --skew: of the server's CPUs, those quieted */
     int         skew_keep;            /* --skew-keep: ...or the number that keep their load */
@@ -71,7 +63,7 @@ typedef struct options {
 
     /* which were given, for the checks */
     int seed_set, connect_limit_set, warmup_max_set, ramp_start_set, ramp_step_set,
-        ramp_tries_set, ramp_up_set, idle_set, skew_settle_set;
+        ramp_tries_set, skew_settle_set;
 } options_t;
 
 /* The command line into o, checked as far as it can be before the target is

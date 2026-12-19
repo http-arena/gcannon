@@ -71,34 +71,6 @@ typedef struct worker_stats {
                                       window opened: no response all window */
 } worker_stats_t;
 
-/* --idle: connections that send one request and are then left alone. Counted
-   apart from worker_stats_t, whose figures describe the active connections
-   only. */
-typedef struct idle_counts {
-    uint64_t opened;          /* up, and its one request sent */
-    uint64_t answered;        /* ...and answered: parked from here on */
-    uint64_t open_now;        /* parked, and not closed yet */
-    uint64_t closed;          /* parked, then closed by the server */
-    uint64_t failed;          /* never answered: could not connect, or the
-                                 server closed it before the response */
-    uint64_t connect_errors;  /* ...of which could not connect (or handshake) */
-    uint64_t read_errors;     /* ...of which failed reading or parsing it */
-    uint64_t bad_status;      /* answered outside the expected class (-s) */
-    uint64_t unsolicited;     /* parked connections the server sent data to */
-} idle_counts_t;
-
-#define IDLE_AGE_STEP_US  100000   /* how long a parked connection stayed open
-                                      before the server closed it: 100 ms... */
-#define IDLE_AGE_BUCKETS  36000    /* ...buckets, up to an hour */
-
-typedef struct idle_stats {
-    idle_counts_t  c;
-    uint64_t       age_count, age_min_us, age_max_us;
-    uint32_t       age_hist[IDLE_AGE_BUCKETS];
-    uint32_t       age_overflow;
-    latency_hist_t first;        /* request sent to response, of the one request */
-} idle_stats_t;
-
 void stats_record_latency(worker_stats_t *s, uint64_t latency_us);
 void hist_record(latency_hist_t *h, uint64_t latency_us);
 void hist_merge(latency_hist_t *dst, const latency_hist_t *src);
@@ -109,10 +81,6 @@ void stats_clear(worker_stats_t *s);
 /* Copy src into dst, per-template histograms included, into dst's own */
 void stats_copy(worker_stats_t *dst, const worker_stats_t *src);
 uint64_t stats_percentile(const worker_stats_t *s, double pct);
-
-void idle_age_record(idle_stats_t *s, uint64_t age_us);
-uint64_t idle_age_percentile(const idle_stats_t *s, double pct);
-void idle_stats_merge(idle_stats_t *dst, const idle_stats_t *src);
 
 /* A zeroed worker_stats_t, with per-template histograms if there are several;
    out of memory ends the run */

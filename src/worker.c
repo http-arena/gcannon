@@ -88,98 +88,6 @@ static long pace_wait_ns(const worker_t *w)
     return due - now < 1000000ULL ? (long)(due - now) : 1000000L;
 }
 
-/* --ramp-up with --rate paces the thread, not each connection (slot_ns). Its
-   schedule starts at the next slot from now: what went by before was setup,
-   not owed. */
-static void slot_rebase(worker_t *w)
-{
-    const uint64_t now = now_ns();
-    w->slot_next = now > w->slot_base_ns
-                 ? (now - w->slot_base_ns + w->slot_ns - 1) / w->slot_ns : 0;
-}
-
-/* The connection can take a request: queue it behind the others. The first
-   one ever starts the schedule. Out of line, as it is only for --ramp-up with
-   --rate. */
-__attribute__((noinline))
-static void slot_push(worker_t *w, gc_conn_t *c, const int conn_idx)
-{
-    if (w->free_len == w->free_cap) {
-        const int cap = w->free_cap ? w->free_cap * 2 : 256;
-        free_entry_t *q = malloc((size_t)cap * sizeof(*q));
-        if (!q) {
-            fprintf(stderr, "[w%d] free list: out of memory\n", w->id);
-            exit(1);
-        }
-        if (w->free_cap == 0)
-            slot_rebase(w);
-        for (int i = 0; i < w->free_len; i++)
-            q[i] = w->free_q[(w->free_head + i) & (w->free_cap - 1)];
-        free(w->free_q);
-        w->free_q    = q;
-        w->free_cap  = cap;
-        w->free_head = 0;
-    }
-    w->free_q[(w->free_head + w->free_len++) & (w->free_cap - 1)] =
-        (free_entry_t){ .conn_idx = conn_idx, .gen = c->gen };
-}
-
-/* The connection free the longest, or -1. A connection that closed since it
-   was queued is dropped, and so is one that turns out busy. */
-static int slot_pop(worker_t *w)
-{
-    while (w->free_len > 0) {
-        const free_entry_t e = w->free_q[w->free_head];
-        w->free_head = (w->free_head + 1) & (w->free_cap - 1);
-        w->free_len--;
-        const gc_conn_t *c = &w->conns[e.conn_idx];
-        if (c->gen == e.gen && c->state == CONN_ACTIVE &&
-            !c->send_inflight && c->pipeline_inflight == 0)
-            return e.conn_idx;
-    }
-    return -1;
-}
-
-/* Send everything that is due, on the connections free the longest. A slot
-   that finds none free is kept, and goes out when one frees, its latency
-   counted from the slot.
-
-   Out of line, and the wait with it: only --ramp-up with --rate paces this
-   way, and inlined into worker_loop they cost the closed loop registers. */
-__attribute__((noinline))
-static void slot_tick(worker_t *w)
-{
-    while (w->free_len > 0) {
-        const uint64_t due = w->slot_base_ns + w->slot_next * w->slot_ns;
-        const uint64_t now = now_ns();
-        if (due > now) return;
-        const int idx = slot_pop(w);
-        if (idx < 0) return;
-        gc_conn_t *c = &w->conns[idx];
-        if (!fire_requests_at(w, c, idx, 1, due)) {
-            slot_push(w, c, idx);
-            return;
-        }
-        const uint64_t lag_us = (now - due) / 1000;
-        w->stats.paced_sends++;
-        if (lag_us > 1000) w->stats.paced_late++;
-        if (lag_us > w->stats.paced_lag_max_us) w->stats.paced_lag_max_us = lag_us;
-        w->slot_next++;
-    }
-}
-
-/* How long the loop may sleep: until the next slot if a connection is free to
-   take it, otherwise until something arrives, at most 1 ms. */
-__attribute__((noinline))
-static long slot_wait_ns(const worker_t *w)
-{
-    if (!w->free_len) return 1000000L;
-    const uint64_t now = now_ns();
-    const uint64_t due = w->slot_base_ns + w->slot_next * w->slot_ns;
-    if (due <= now) return 0;
-    return due - now < 1000000ULL ? (long)(due - now) : 1000000L;
-}
-
 /* i with its 32 bits mirrored behind the binary point: 0, 1/2, 1/4, 3/4, 1/8 ...
    (the van der Corput sequence). The first k of it, for any k, lie evenly over
    [0, 1), no gap wider than 2/k. */
@@ -216,11 +124,6 @@ static inline double mirrored(uint32_t i)
  * owed. A reconnect keeps its schedule and catches up on what it missed. */
 static void conn_start_requests(worker_t *w, gc_conn_t *c, const int conn_idx)
 {
-    if (w->slot_ns) {
-        c->pace_pending = 0;
-        slot_push(w, c, conn_idx);
-        return;
-    }
     if (!w->interval_ns) {
         fire_requests(w, c, conn_idx, w->pipeline_depth);
         return;
@@ -235,11 +138,11 @@ static void conn_start_requests(worker_t *w, gc_conn_t *c, const int conn_idx)
         double slot;
         if (w->spread_slots) {
             slot = mirrored((uint32_t)conn_idx)
-                 + (double)w->active_offset / ((double)w->total_active * (double)w->num_active);
+                 + (double)w->conn_offset / ((double)w->total_conns * (double)w->num_conns);
             slot -= (double)(long)slot;
         } else {
-            slot = ((double)conn_idx + (double)w->active_offset / (double)w->total_active)
-                 / (double)w->num_active;
+            slot = ((double)conn_idx + (double)w->conn_offset / (double)w->total_conns)
+                 / (double)w->num_conns;
         }
         const uint64_t now = now_ns();
         uint64_t due = w->epoch_ns + (uint64_t)((double)w->interval_ns * slot);
@@ -261,23 +164,14 @@ static inline void conn_settle(worker_t *w, gc_conn_t *c)
     atomic_fetch_add_explicit(&w->conns_settled, 1, memory_order_relaxed);
 }
 
-static inline void count_read_error(worker_t *w, const int conn_idx)
-{
-    if (conn_idx < w->num_active) w->stats.read_errors++;
-    else w->idle->c.read_errors++;
-}
-
 /* Returns 1 when a connect was submitted (a UD_CONNECT completion will follow) */
 static int start_connect(worker_t *w, const int conn_idx)
 {
     gc_conn_t *c = &w->conns[conn_idx];
     const int fd = create_connect_socket(w->requests_per_conn > 0);
     if (fd < 0) {
-        count_connect_error(w, conn_idx);
-        if (conn_idx < w->num_active)
-            conn_settle(w, c);   /* never retried, so don't hold the warmup on it */
-        else
-            w->idle->c.failed++;
+        w->stats.connect_errors++;
+        conn_settle(w, c);   /* never retried, so don't hold the warmup on it */
         return 0;
     }
 
@@ -322,12 +216,12 @@ static int start_connect(worker_t *w, const int conn_idx)
     return 1;
 }
 
-/* Start connections not yet started: the active ones in index order up to
-   conn_target (the step's share under --ramp-p99, every one of them otherwise),
-   then the idle ones up to idle_target. With --connect-limit, only while fewer
-   than the limit have a first attempt in flight: one holds its slot until it is
-   over (connect_slot_free), the connection being ready for requests or having
-   failed. Later reconnects are not counted. */
+/* Start connections not yet started, in index order up to conn_target (the
+   step's share under --ramp-p99, every one of them otherwise). With
+   --connect-limit, only while fewer than the limit have a first attempt in
+   flight: one holds its slot until it is over (connect_slot_free), the
+   connection being ready for requests or having failed. Later reconnects are
+   not counted. */
 static void connect_fill(worker_t *w)
 {
     const int limit = w->connect_limit > 0 ? w->connect_limit : INT_MAX;
@@ -335,8 +229,6 @@ static void connect_fill(worker_t *w)
         int idx;
         if (w->connect_next < w->conn_target)
             idx = w->connect_next++;
-        else if (w->idle_next < w->idle_target)
-            idx = w->num_active + w->idle_next++;
         else
             break;
         if (start_connect(w, idx)) {
@@ -391,34 +283,12 @@ void close_conn(worker_t *w, gc_conn_t *c, const int conn_idx)
     c->pipeline_inflight = 0;
 }
 
-/* --idle: the connection is gone, and stays gone. If it was parked, the server
-   closed it; otherwise it never got its answer. */
-static void idle_lost(worker_t *w, const int conn_idx)
-{
-    gc_conn_t *c = &w->conns[conn_idx];
-    connect_slot_free(w, c);
-    if (c->state == CONN_PARKED) {
-        struct timespec now;
-        clock_gettime(CLOCK_MONOTONIC, &now);
-        w->idle->c.closed++;
-        w->idle->c.open_now--;
-        idle_age_record(w->idle, timespec_diff_us(&c->send_times[0], &now));
-    } else {
-        w->idle->c.failed++;
-    }
-    close_conn(w, c, conn_idx);
-}
-
 void reconnect(worker_t *w, const int conn_idx)
 {
     /* A session decides for itself what its connection's end means; the TLS
        handshake's failures reach it here */
     if (__builtin_expect(w->sess != NULL, 0)) {
         sess_lost(w, conn_idx, 0);
-        return;
-    }
-    if (__builtin_expect(conn_idx >= w->num_active, 0)) {
-        idle_lost(w, conn_idx);
         return;
     }
     if (__builtin_expect(w->skewed, 0)) {
@@ -433,17 +303,6 @@ void reconnect(worker_t *w, const int conn_idx)
         start_connect(w, conn_idx);
 }
 
-/* --idle: the connection is up, so send its one request. That goes into its
-   own counters: fire_requests_at counts it with the active connections'. */
-__attribute__((noinline, cold))
-static void idle_ask(worker_t *w, gc_conn_t *c, const int conn_idx)
-{
-    c->state = CONN_ACTIVE;
-    w->idle->c.opened++;
-    if (fire_requests_at(w, c, conn_idx, 1, 0))
-        w->stats.requests--;
-}
-
 /* The connection is up (and for https, keyed): start receiving, then send the
    WebSocket upgrade or the first pipeline. */
 static void conn_ready(worker_t *w, gc_conn_t *c, const int conn_idx)
@@ -456,10 +315,6 @@ static void conn_ready(worker_t *w, gc_conn_t *c, const int conn_idx)
     }
     connect_slot_free(w, c);
     arm_recv_multishot(w, conn_idx);
-    if (__builtin_expect(conn_idx >= w->num_active, 0)) {
-        idle_ask(w, c, conn_idx);
-        return;
-    }
     if (w->ws_mode) {
         c->state = CONN_WS_UPGRADING;
         fire_ws_upgrade(w, c, conn_idx);
@@ -541,7 +396,7 @@ static void tls_finish(worker_t *w, gc_conn_t *c, const int conn_idx)
     c->ssl = NULL;
 
     if (rc < 0) {
-        count_connect_error(w, conn_idx);
+        w->stats.connect_errors++;
         reconnect(w, conn_idx);
         return;
     }
@@ -580,7 +435,7 @@ void tls_step(worker_t *w, gc_conn_t *c, const int conn_idx)
     tls_report("handshake", why);
     ERR_clear_error();
 
-    count_connect_error(w, conn_idx);
+    w->stats.connect_errors++;
     reconnect(w, conn_idx);
 }
 
@@ -611,15 +466,6 @@ void worker_init(worker_t *w, const worker_cfg_t *c)
     w->epoch_ns          = c->epoch_ns;
     w->total_conns       = c->total_conns > 0 ? c->total_conns : c->num_conns;
     w->connect_limit     = c->connect_limit;
-    w->num_active        = c->num_active;
-    w->active_offset     = c->active_offset;
-    w->total_active      = c->total_active > 0 ? c->total_active : c->num_active;
-    w->ramp_floor        = c->ramp_floor;
-    w->ramp_up_ns        = c->ramp_up_ns;
-    w->ramp_frac         = c->ramp_frac;
-    w->timeline          = c->ramp_up_ns > 0 || c->num_active < c->num_conns;
-    w->slot_ns           = c->slot_ns;
-    w->slot_base_ns      = c->slot_base_ns;
     w->spread_slots      = c->spread_slots;
     w->skew_looks        = c->skew_looks;
     w->cost_heavy        = c->cost_heavy;   /* before the first connect below */
@@ -627,8 +473,8 @@ void worker_init(worker_t *w, const worker_cfg_t *c)
     w->seed              = c->seed;         /* before the first connect, too */
     w->seed_set          = c->seed_set;
     w->no_catch_up       = c->no_catch_up;
-    w->conn_target       = c->conn_target > 0 && c->conn_target < c->num_active
-                         ? c->conn_target : c->num_active;
+    w->conn_target       = c->conn_target > 0 && c->conn_target < c->num_conns
+                         ? c->conn_target : c->num_conns;
     w->ramp_p99_us       = c->ramp_p99_us;
     w->templates         = c->templates;
     w->num_templates     = c->num_templates;
@@ -650,18 +496,15 @@ void worker_init(worker_t *w, const worker_cfg_t *c)
         w->stats.num_tpl_latency = c->num_templates;
     }
 
-    if (c->num_active < c->num_conns)
-        w->idle = need(calloc(1, sizeof(*w->idle)), c->id, "calloc");
-
     if (c->skew_looks > 0) {
-        w->look_cpu  = need(malloc((size_t)c->num_active * c->skew_looks * sizeof(*w->look_cpu)),
+        w->look_cpu  = need(malloc((size_t)c->num_conns * c->skew_looks * sizeof(*w->look_cpu)),
                             c->id, "calloc");
-        w->look_resp = need(calloc(c->num_active, sizeof(*w->look_resp)), c->id, "calloc");
-        w->look_gen  = need(calloc(c->num_active, sizeof(*w->look_gen)), c->id, "calloc");
-        w->quiet     = need(calloc(c->num_active, sizeof(*w->quiet)), c->id, "calloc");
+        w->look_resp = need(calloc(c->num_conns, sizeof(*w->look_resp)), c->id, "calloc");
+        w->look_gen  = need(calloc(c->num_conns, sizeof(*w->look_gen)), c->id, "calloc");
+        w->quiet     = need(calloc(c->num_conns, sizeof(*w->quiet)), c->id, "calloc");
     }
 
-    if (c->ramp_p99_us || w->timeline || c->skew_looks > 0 || c->plan) {
+    if (c->ramp_p99_us || c->skew_looks > 0 || c->plan) {
         /* What main reads at the end of each step (CTL_SNAPSHOT), or of
            --skew's even window, or at each cut of --session-rate's timeline */
         w->snap = need(calloc(1, sizeof(*w->snap)), c->id, "calloc");
@@ -740,7 +583,7 @@ void worker_init(worker_t *w, const worker_cfg_t *c)
            was asked to: the default 50 us timer slack would land in every
            paced request's latency. */
         prctl(PR_SET_TIMERSLACK, 1UL, 0, 0, 0);
-        w->pace_cap  = c->num_active + 64;
+        w->pace_cap  = c->num_conns + 64;
         w->pace_heap = need(malloc((size_t)w->pace_cap * sizeof(*w->pace_heap)), c->id, "pace heap");
     }
 
@@ -757,7 +600,7 @@ void worker_init(worker_t *w, const worker_cfg_t *c)
        once outlast any handshake timeout. --ramp-p99 starts only the first
        step's, and CTL_GROW the rest. */
     if (c->connect_limit > 0 || w->conn_target < c->num_conns) {
-        connect_fill(w);   /* --idle and --ramp-up start the rest at CTL_RAMP */
+        connect_fill(w);
     } else {
         for (int i = 0; i < c->num_conns; i++)
             start_connect(w, i);
@@ -765,7 +608,7 @@ void worker_init(worker_t *w, const worker_cfg_t *c)
     }
 }
 
-/* kTLS, for idle_recv and sess_recv (worker_loop has its own): the record a
+/* kTLS, for sess_recv (worker_loop has its own): the record a
    receive brought. 1: application data, at *buf and *len. 0: a session
    ticket, dropped (the buffer is back, the recv armed again). The connection
    is over, the buffer back: -1 at the end of the stream or a close_notify,
@@ -796,7 +639,7 @@ int ktls_data(worker_t *w, const int conn_idx, const struct io_uring_cqe *cqe,
         else
             snprintf(why, sizeof(why), "unexpected record type %d", type);
         tls_report("read", why);
-        count_read_error(w, conn_idx);
+        w->stats.read_errors++;
     }
     return_buffer(w, bid);
     return orderly ? -1 : -2;
@@ -851,46 +694,6 @@ static void ramp_snapshot(worker_t *w)
     w->snap_at = now;
 }
 
-/* --ramp-up/--idle: copy out the stats since the last interval, how many
-   connections are open, and the idle ones' counters so far. */
-static void timeline_snapshot(worker_t *w)
-{
-    stats_copy(w->snap, &w->stats);
-    uint64_t active = 0;
-    for (int i = 0; i < w->num_active; i++)
-        if (w->conns[i].state == CONN_ACTIVE) active++;
-    w->snap->conns_active = active;
-    if (w->idle)
-        w->idle_snap = w->idle->c;
-    clock_gettime(CLOCK_MONOTONIC, &w->snap_at);
-}
-
-/* How many of n connections should be started by t, evenly over the ramp.
-   This worker's first is due at its own place in the spacing, so every worker
-   together spaces them evenly. */
-static int ramp_due(const worker_t *w, const uint64_t t_ns, const int n)
-{
-    if (!w->ramp_up_ns) return n;
-    const double x = (double)t_ns * n / (double)w->ramp_up_ns - w->ramp_frac;
-    if (x < 0) return 0;
-    const int due = (int)x + 1;
-    return due < n ? due : n;
-}
-
-/* Start whatever the ramp has made due; once everything is started, it is
-   over. Called once per loop iteration while it lasts. */
-__attribute__((noinline, cold))
-static void ramp_open(worker_t *w)
-{
-    const uint64_t t = now_ns() - w->ramp_start_ns;
-    w->conn_target = w->ramp_floor + ramp_due(w, t, w->num_active - w->ramp_floor);
-    w->idle_target = ramp_due(w, t, w->num_conns - w->num_active);
-    connect_fill(w);
-    if (w->connect_next >= w->num_active &&
-        w->idle_next >= w->num_conns - w->num_active)
-        w->ramp_start_ns = 0;
-}
-
 /* Do what main asked for (worker_t.ctl), then tell it so. Never inlined: it
    runs a few times a run, and inlined into worker_loop its locals pushed the
    loop's own out of registers and onto the stack, on every completion. */
@@ -910,8 +713,6 @@ void worker_ctl(worker_t *w, const int req)
     if (req & CTL_SNAPSHOT) {
         if (w->sess)
             sess_snapshot(w);
-        else if (w->timeline)
-            timeline_snapshot(w);
         else
             ramp_snapshot(w);
     }
@@ -922,85 +723,12 @@ void worker_ctl(worker_t *w, const int req)
     }
     if (req & CTL_STEP)
         sess_step(w);
-    if (req & CTL_RAMP) {
-        if (w->slot_ns)
-            slot_rebase(w);   /* the window opens with nothing owed */
-        w->ramp_start_ns = now_ns();
-    }
     if (req & CTL_GROW) {
         const int next = w->conn_target_next;
         w->conn_target = next < w->num_conns ? next : w->num_conns;
         connect_fill(w);
     }
     atomic_fetch_and_explicit(&w->ctl, ~req, memory_order_release);
-}
-
-/* --idle: what a receive on an idle connection means. Its one response parks
-   it; after that the server only ever closes it, or sends what nobody asked
-   for. Cold: once per connection, plus the close. */
-__attribute__((noinline, cold))
-static void idle_recv(worker_t *w, gc_conn_t *c, const int conn_idx,
-                      const struct io_uring_cqe *cqe)
-{
-    const int res        = cqe->res;
-    const int has_buffer = (cqe->flags & IORING_CQE_F_BUFFER) != 0;
-    const int has_more   = (cqe->flags & IORING_CQE_F_MORE)   != 0;
-    const uint16_t bid   = has_buffer ? (uint16_t)(cqe->flags >> IORING_CQE_BUFFER_SHIFT) : 0;
-
-    if (res <= 0) {
-        if (has_buffer) return_buffer(w, bid);
-        if (w->ktls && ktls_read_error(res)) {
-            count_read_error(w, conn_idx);
-            tls_report("read", strerror(-res));
-        }
-        idle_lost(w, conn_idx);
-        return;
-    }
-    if (!has_buffer) return;
-
-    const uint8_t *buf = w->buf_slab + (size_t)bid * w->recv_buf_size;
-    int len = res;
-    if (w->ktls) {
-        const int got = ktls_data(w, conn_idx, cqe, &buf, &len);
-        if (got < 0)
-            idle_lost(w, conn_idx);
-        if (got <= 0)
-            return;
-    }
-
-    if (c->state == CONN_PARKED) {
-        /* Not a response to anything. Count a connection once: send_total is
-           spare here, its own send is long done. */
-        if (c->send_total != -1) {
-            c->send_total = -1;
-            w->idle->c.unsolicited++;
-        }
-    } else {
-        const int completed = http_parse_responses(&c->parser, buf, len);
-        if (completed < 0) {
-            count_read_error(w, conn_idx);
-            return_buffer(w, bid);
-            idle_lost(w, conn_idx);
-            return;
-        }
-        if (completed > 0) {
-            struct timespec now;
-            clock_gettime(CLOCK_MONOTONIC, &now);
-            if (c->send_time_head < c->send_time_tail)
-                hist_record(&w->idle->first, timespec_diff_us(
-                    &c->send_times[c->send_time_head % PIPELINE_DEPTH_MAX], &now));
-            const int code = c->parser.completed_statuses[0];
-            if (w->expected_status >= 200 && w->expected_status < 600 &&
-                code / 100 != w->expected_status / 100)
-                w->idle->c.bad_status++;
-            c->state = CONN_PARKED;
-            c->send_times[0] = now;   /* how long it stays open counts from here */
-            w->idle->c.answered++;
-            w->idle->c.open_now++;
-        }
-    }
-    return_buffer(w, bid);
-    if (!has_more) arm_recv_multishot(w, conn_idx);
 }
 
 void worker_loop(worker_t *w)
@@ -1017,9 +745,9 @@ void worker_loop(worker_t *w)
             /* How many connections were still open at the end: --rate
                reports it, since a connection that dropped and never came
                back sends nothing and would otherwise show only as rate. */
-            if (w->interval_ns || w->timeline) {
+            if (w->interval_ns) {
                 uint64_t active = 0;
-                for (int i = 0; i < w->num_active; i++)
+                for (int i = 0; i < w->num_conns; i++)
                     if (w->conns[i].state == CONN_ACTIVE) active++;
                 w->stats.conns_active = active;
             }
@@ -1033,13 +761,9 @@ void worker_loop(worker_t *w)
         if (__builtin_expect(ctl != 0, 0))
             worker_ctl(w, ctl);
 
-        if (__builtin_expect(w->ramp_start_ns != 0, 0))
-            ramp_open(w);
-
         /* --rate: send what has come due */
         if (w->interval_ns) {
-            if (w->slot_ns) slot_tick(w);
-            else            pace_tick(w);
+            pace_tick(w);
             io_uring_submit(&w->ring);
         }
 
@@ -1049,7 +773,7 @@ void worker_loop(worker_t *w)
             if (w->interval_ns) {
                 /* Sleep only until the next send is due, so it goes out on
                    time rather than up to a millisecond late. */
-                const long wait = w->slot_ns ? slot_wait_ns(w) : pace_wait_ns(w);
+                const long wait = pace_wait_ns(w);
                 if (wait == 0) continue;
                 struct __kernel_timespec pts = { .tv_sec = 0, .tv_nsec = wait };
                 io_uring_submit_and_wait_timeout(&w->ring, &wait_cqe, 1, &pts, NULL);
@@ -1086,7 +810,7 @@ void worker_loop(worker_t *w)
                 /* --connect-limit: the slot stays held through a TLS
                    handshake; conn_ready or reconnect frees it */
                 if (res < 0) {
-                    count_connect_error(w, conn_idx);
+                    w->stats.connect_errors++;
                     reconnect(w, conn_idx);
                     break;
                 }
@@ -1102,7 +826,7 @@ void worker_loop(worker_t *w)
                    SSL_do_handshake will report) */
                 if (c->state != CONN_TLS_HANDSHAKE) break;
                 if (res < 0) {
-                    count_connect_error(w, conn_idx);
+                    w->stats.connect_errors++;
                     reconnect(w, conn_idx);
                     break;
                 }
@@ -1113,7 +837,7 @@ void worker_loop(worker_t *w)
             case UD_SEND: {
                 if (res < 0) {
                     c->send_inflight = 0;
-                    count_read_error(w, conn_idx);
+                    w->stats.read_errors++;
                     reconnect(w, conn_idx);
                     break;
                 }
@@ -1135,20 +859,14 @@ void worker_loop(worker_t *w)
                 } else {
                     c->send_inflight = 0;
 
-                    /* --idle: one request, and nothing after it */
-                    if (__builtin_expect(conn_idx >= w->num_active, 0))
-                        break;
-
                     if (w->interval_ns) {
                         /* --rate: a request came due while this send was
-                           still in flight; send it now (or, with --ramp-up,
-                           the connection is free only now). Never refill the
+                           still in flight; send it now. Never refill the
                            way the closed loop does - that would break the
                            pacing. */
                         if (c->pace_pending && c->state == CONN_ACTIVE) {
                             c->pace_pending = 0;
-                            if (w->slot_ns) slot_push(w, c, conn_idx);
-                            else            pace_fire(w, c, conn_idx);
+                            pace_fire(w, c, conn_idx);
                         }
                         break;
                     }
@@ -1166,11 +884,6 @@ void worker_loop(worker_t *w)
             }
 
             case UD_RECV: {
-                if (__builtin_expect(conn_idx >= w->num_active, 0)) {
-                    idle_recv(w, c, conn_idx, cqe);
-                    break;
-                }
-
                 const int has_buffer = (cqe->flags & IORING_CQE_F_BUFFER) != 0;
                 const int has_more   = (cqe->flags & IORING_CQE_F_MORE)   != 0;
 
@@ -1359,19 +1072,12 @@ void worker_loop(worker_t *w)
 
                     if (completed > 0) {
                         if (w->interval_ns) {
-                            if (w->slot_ns) {
-                                /* --ramp-up: free for the next due request,
-                                   once its own send has completed */
-                                if (c->send_inflight) c->pace_pending = 1;
-                                else                  slot_push(w, c, conn_idx);
-                            } else {
-                                /* --rate: the next request is due one interval
-                                   after the last one was, however late it ran */
-                                c->due_ns += w->interval_ns;
-                                if (w->no_catch_up)
-                                    pace_skip_missed(w, c);
-                                pace_schedule(w, c, conn_idx);
-                            }
+                            /* --rate: the next request is due one interval
+                               after the last one was, however late it ran */
+                            c->due_ns += w->interval_ns;
+                            if (w->no_catch_up)
+                                pace_skip_missed(w, c);
+                            pace_schedule(w, c, conn_idx);
                         } else {
                             fire_requests(w, c, conn_idx, completed);
                         }
@@ -1468,8 +1174,6 @@ void worker_destroy(worker_t *w)
     free(w->conns);
     free(w->stats.tpl_latency);
     free(w->pace_heap);
-    free(w->free_q);
-    free(w->idle);
     free(w->look_cpu);
     free(w->look_resp);
     free(w->look_gen);

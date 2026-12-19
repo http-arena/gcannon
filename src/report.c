@@ -5,7 +5,6 @@
 #include "ramp.h"
 #include "sessions.h"
 #include "skew.h"
-#include "timeline.h"
 
 void format_latency(char *buf, size_t sz, const uint64_t us)
 {
@@ -136,8 +135,8 @@ void stats_print_json(const worker_stats_t *s, double elapsed_sec,
                       const char *target, int num_connections, int num_threads,
                       int pipeline_depth, int duration_sec, double target_rate,
                       int no_catch_up,
-                      const ramp_result_t *ramp, const timeline_t *timeline,
-                      const skew_result_t *skew, const sess_result_t *sessions)
+                      const ramp_result_t *ramp, const skew_result_t *skew,
+                      const sess_result_t *sessions)
 {
     const uint64_t avg_us = s->latency_count
                             ? s->latency_sum_us / s->latency_count : 0;
@@ -227,8 +226,6 @@ void stats_print_json(const worker_stats_t *s, double elapsed_sec,
 
     if (ramp)
         ramp_print_json(ramp);
-    if (timeline)
-        timeline_print_json(timeline);
     if (skew)
         skew_print_json(skew);
     if (sessions)

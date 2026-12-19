@@ -16,8 +16,8 @@
 
 typedef enum { CONN_CONNECTING, CONN_TLS_HANDSHAKE, CONN_WS_UPGRADING, CONN_ACTIVE,
                CONN_CLOSED,
-               CONN_PARKED /* left alone: --idle's once its one request is answered,
-                              --skew's once quieted. Nothing is sent on it again */
+               CONN_PARKED /* left alone: --skew's once quieted. Nothing is sent
+                              on it again */
              } conn_state_t;
 
 struct ssl_st;
@@ -64,7 +64,6 @@ enum {
     CTL_RESET    = 1 << 0,  /* zero the stats: the window opens */
     CTL_SNAPSHOT = 1 << 1,  /* --ramp-p99: copy them to snap, the step's window closed */
     CTL_GROW     = 1 << 2,  /* --ramp-p99: open connections up to conn_target_next */
-    CTL_RAMP     = 1 << 3,  /* --ramp-up/--idle: start opening the rest */
     CTL_LOOK     = 1 << 4,  /* --skew: note the CPU that last answered each connection */
     CTL_QUIET    = 1 << 5,  /* --skew: park the connections main marked in quiet */
     CTL_SWITCH   = 1 << 6,  /* --skew-cost: the busy ones main picked send the second request,
@@ -85,13 +84,6 @@ typedef struct sess_slot {
     uint8_t retried;   /* the request in flight was sent again once already */
     uint8_t first;     /* its first connection isn't up yet: the connect time counts */
 } sess_slot_t;
-
-/* --ramp-up with --rate: a connection free for the next due request. Stale
-   entries (the connection closed since) are recognised by gen. */
-typedef struct free_entry {
-    int      conn_idx;
-    uint16_t gen;
-} free_entry_t;
 
 /* --rate: one queued send. Stale entries (the connection closed, or was
    rescheduled) are recognised by gen/due and dropped when they surface. */
@@ -152,9 +144,7 @@ typedef struct worker {
     uint64_t                  interval_ns;
     uint64_t                  epoch_ns;          /* one clock for every worker: connection g
                                                     sends at epoch + its offset + k*interval */
-    int                       total_conns;       /* -c, across all workers. Nothing reads
-                                                    it, but without it the fields after
-                                                    it, and worker_loop's code, move */
+    int                       total_conns;       /* -c, across all workers */
     pace_entry_t             *pace_heap;         /* min-heap on due_ns */
     int                       pace_len;
     int                       pace_cap;
@@ -174,46 +164,10 @@ typedef struct worker {
     struct timespec           window_start;      /* when the stats were last zeroed */
     uint64_t                  ws_fail_base;      /* ws_upgrade_failures then */
 
-    /* Which connections are active: [0, num_active) send as in any run, and
-       --idle's [num_active, num_conns) send one request and are then left
-       alone: never sent on again, and never reopened when the server closes
-       them. Without --idle every connection is active, and the three numbers
-       that lay out the --rate schedule are the fleet's own. */
-    int                       num_active;
-    int                       active_offset;     /* active connections before this worker's */
-    int                       total_active;      /* ...and in all */
-
-    /* --ramp-up: the warmup opens only the first ramp_floor active
-       connections; the rest of the active ones, and the idle ones, open evenly
-       over ramp_up_ns once main says so (CTL_RAMP). Without it the idle ones
-       open all at once, then (ramp_up_ns is 0) and the floor is num_active. */
-    int                       ramp_floor;
-    uint64_t                  ramp_up_ns;
-    double                    ramp_frac;         /* this worker's place in the even spacing, 0..1 */
-    uint64_t                  ramp_start_ns;     /* when it began; 0 = not yet, or all open */
-    int                       idle_next;         /* next idle connection not yet started... */
-    int                       idle_target;       /* ...and how many should be by now */
-    int                       timeline;          /* --ramp-up or --idle: snapshots are taken */
-    idle_stats_t             *idle;              /* NULL without --idle */
-    idle_counts_t             idle_snap;         /* its counters at the last snapshot */
-
-    /* --ramp-up with --rate: the active connections come and go, so the rate
-       is the thread's, not each connection's. A request is due every slot_ns,
-       and goes out on the connection that has been free the longest (free_q,
-       a ring of {conn, gen}; entries whose connection has since closed are
-       skipped). Slots due while none was free wait, oldest first, and their
-       latency counts from the slot. 0 = not in use. */
-    uint64_t                  slot_ns;
-    uint64_t                  slot_base_ns;      /* slot 0 is due then */
     /* The step ramp with --rate: each connection's slot in the interval is its index
        with the bits mirrored behind the binary point (conn_start_requests), so the
        connections a step has open - always the first ones - lie evenly over it */
     int                       spread_slots;
-    uint64_t                  slot_next;         /* the oldest slot not yet sent */
-    free_entry_t             *free_q;
-    int                       free_cap;
-    int                       free_head;
-    int                       free_len;
 
     /* --skew: skew_looks readings per active connection of the CPU that last
        answered it (look_cpu, row i), taken at CTL_LOOK into column look_next:
@@ -303,10 +257,6 @@ typedef struct worker_cfg {
     uint64_t                  interval_ns, epoch_ns;
     int                       total_conns, connect_limit, conn_target;
     uint64_t                  ramp_p99_us;
-    int                       num_active, active_offset, total_active, ramp_floor;
-    uint64_t                  ramp_up_ns;
-    double                    ramp_frac;
-    uint64_t                  slot_ns, slot_base_ns;
     int                       spread_slots, skew_looks, cost_heavy, cost_total;
     uint64_t                  seed;
     int                       seed_set, no_catch_up;

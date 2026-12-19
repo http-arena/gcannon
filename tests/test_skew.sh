@@ -273,11 +273,9 @@ check_err "skew not a number" "takes a share of the server's CPUs"        "$U" -
 check_err "settle alone"      "--skew-settle needs --skew"                "$U" -c 8 -t 2 -d 1s --skew-settle 5s
 check_err "settle negative"   "--skew-settle must not be negative"        "$U" -c 8 -t 2 -d 1s --skew 50% --skew-settle -1s
 check_err "skew with --rate"  "--skew cannot be combined with --rate"     "$U" -c 8 -t 2 -d 1s --skew 50% --rate 100
-check_err "skew with --idle"  "--skew cannot be combined with --idle"     "$U" -c 8 -t 2 -d 1s --skew 50% --idle 2
 check_err "skew with -r"      "--skew cannot be combined with -r"         "$U" -c 8 -t 2 -d 1s --skew 50% -r 10
 check_err "skew with --ws"    "--skew cannot be combined with --ws"       "$U" -c 8 -t 2 -d 1s --skew 50% --ws
 check_err "skew with p99"     "--skew cannot be combined with --ramp-p99" "$U" -c 8 -t 2 -d 1s --skew 50% --ramp-p99 5ms
-check_err "skew with ramp-up" "--skew cannot be combined with --ramp-up"  "$U" -c 8 -t 2 -d 2s --skew 50% --ramp 4 --ramp-up 1s
 check_err "skew over https"   "--skew takes http:// only"                 "https://127.0.0.1:1/" -c 8 -t 2 -d 1s --skew 50%
 check_err "cpus alone"        "--skew-cpus needs --skew"                  "$U" -c 8 -t 2 -d 1s --skew-cpus 0-3
 check_err "keep of none"      "--skew-keep takes a number of the server's CPUs" "$U" -c 8 -t 2 -d 1s --skew-keep 0

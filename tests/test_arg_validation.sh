@@ -132,8 +132,6 @@ expect_refused "sessions with --rate"        "$C --rate"          "$DEAD_URL" -c
 expect_refused "sessions with -r"            "$C -r"              "$DEAD_URL" -c 8 -d 1s "${S[@]}" -r 5
 expect_refused "sessions with -p 2"          "needs -p 1"         "$DEAD_URL" -c 8 -d 1s "${S[@]}" -p 2
 expect_refused "sessions with --ws"          "$C --ws"            "$DEAD_URL" -c 8 -d 1s "${S[@]}" --ws
-expect_refused "sessions with --idle"        "$C --idle"          "$DEAD_URL" -c 8 -d 1s "${S[@]}" --idle 4
-expect_refused "sessions with --ramp-up"     "$C --ramp-up"       "$DEAD_URL" -c 8 -d 1s "${S[@]}" --ramp-up 1s
 expect_refused "sessions with --ramp"        "$C --ramp"          "$DEAD_URL" -c 8 -d 1s "${S[@]}" --ramp 2
 expect_refused "sessions with --ramp-step"   "$C --ramp-step"     "$DEAD_URL" -c 8 -d 1s "${S[@]}" --ramp-step x2
 expect_refused "sessions with --skew"        "$C --skew"          "$DEAD_URL" -c 8 -d 1s "${S[@]}" --skew 50%

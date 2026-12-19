@@ -249,10 +249,9 @@ typedef struct sess_run {
 } sess_run_t;
 
 /* Every worker copies its figures out and starts them again (CTL_SNAPSHOT |
-   CTL_RESET), as --ramp-up's timeline does. The copies, summed, go to the
-   timeline's row, and to the window while one is open. -1 when Ctrl-C cut it
-   short: a worker that stopped first copied nothing, and its last copy would
-   count twice. */
+   CTL_RESET). The copies, summed, go to the timeline's row, and to the window
+   while one is open. -1 when Ctrl-C cut it short: a worker that stopped first
+   copied nothing, and its last copy would count twice. */
 static int sess_cut(sess_run_t *r)
 {
     ctl_all(r->ctxs, r->num_threads, CTL_SNAPSHOT | CTL_RESET);

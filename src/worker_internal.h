@@ -293,13 +293,6 @@ static inline void conn_dial(worker_t *w, gc_conn_t *c, const int conn_idx,
     io_uring_sqe_set_data64(sqe, PACK_UD(UD_CONNECT, c->gen, conn_idx));
 }
 
-/* --idle: an idle connection's errors are its own, not the active ones' */
-static inline void count_connect_error(worker_t *w, const int conn_idx)
-{
-    if (conn_idx < w->num_active) w->stats.connect_errors++;
-    else w->idle->c.connect_errors++;
-}
-
 /* worker.c */
 void close_conn(worker_t *w, gc_conn_t *c, int conn_idx);
 void reconnect(worker_t *w, int conn_idx);
@@ -320,7 +313,7 @@ static inline void tls_start(worker_t *w, gc_conn_t *c, const int conn_idx)
     c->ssl = SSL_new(w->ssl_ctx);
     if (!c->ssl || !SSL_set_fd(c->ssl, c->fd)) {
         tls_report("setup", "out of memory");
-        count_connect_error(w, conn_idx);
+        w->stats.connect_errors++;
         reconnect(w, conn_idx);
         return;
     }

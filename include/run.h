@@ -7,7 +7,6 @@
 #include "ramp.h"
 #include "sessions.h"
 #include "skew.h"
-#include "timeline.h"
 #include "worker.h"
 
 /* Cleared by Ctrl-C, and as a run ends: every loop of the run, the workers'
@@ -34,7 +33,6 @@ typedef struct run {
     int              conns;         /* ...the connections it had... */
     double           rate;          /* ...and the rate it was offered */
     ramp_result_t    ramp;
-    timeline_t       tl;
     skew_result_t    skew;
     sess_result_t    sess;
 } run_t;
@@ -46,8 +44,7 @@ void run_start(run_t *r, const options_t *o, request_tpl_t *templates, int num_t
 void run_join(run_t *r);
 
 /* The modes: --ramp-p99's and --session-rate's steps, or one window (the
-   plain run, --skew and the timeline). -1 to report the run, or else the exit
-   code. */
+   plain run and --skew). -1 to report the run, or else the exit code. */
 int  run_steps(run_t *r);
 int  run_window(run_t *r);
 

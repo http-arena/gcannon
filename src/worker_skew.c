@@ -23,7 +23,7 @@ void skew_lost(worker_t *w, const int conn_idx)
 void skew_look(worker_t *w)
 {
     const int k = w->look_next;
-    for (int i = 0; i < w->num_active; i++) {
+    for (int i = 0; i < w->num_conns; i++) {
         const gc_conn_t *c = &w->conns[i];
         int16_t *row = &w->look_cpu[(size_t)i * w->skew_looks];
         if (k == 0) {
@@ -57,7 +57,7 @@ void skew_look(worker_t *w)
    unmarked. */
 void skew_apply(worker_t *w, const int cost)
 {
-    for (int i = 0; i < w->num_active; i++) {
+    for (int i = 0; i < w->num_conns; i++) {
         gc_conn_t *c = &w->conns[i];
         if (c->state == CONN_ACTIVE) {
             if (cost)
@@ -86,7 +86,7 @@ void skew_burst(worker_t *w)
 {
     w->burst_interval_ns = w->interval_ns;
     w->interval_ns = 0;
-    for (int i = 0; i < w->num_active; i++) {
+    for (int i = 0; i < w->num_conns; i++) {
         gc_conn_t *c = &w->conns[i];
         c->pace_pending = 0;
         c->tpl_idx = 0;
@@ -107,7 +107,7 @@ void skew_pace(worker_t *w)
     w->interval_ns = iv;
     w->burst_interval_ns = 0;
     w->pace_len = 0;
-    for (int i = 0; i < w->num_active; i++) {
+    for (int i = 0; i < w->num_conns; i++) {
         gc_conn_t *c = &w->conns[i];
         c->pace_pending = 0;
         if (c->state != CONN_ACTIVE)
