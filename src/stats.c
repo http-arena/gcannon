@@ -26,24 +26,38 @@ void hist_merge(latency_hist_t *dst, const latency_hist_t *src)
         dst->tier2[i] += src->tier2[i];
 }
 
-uint64_t hist_percentile(const latency_hist_t *h, double pct)
+/* The latency under which pct of count samples fell. A worker_stats_t holds
+   the two tiers itself rather than in a latency_hist_t, so both kinds pass
+   theirs in. */
+static uint64_t tiers_percentile(const uint32_t *tier1, const uint32_t *tier2,
+                                 const uint64_t count, const double pct)
 {
-    if (h->count == 0) return 0;
+    if (count == 0) return 0;
 
-    const uint64_t target = (uint64_t)(h->count * pct);
+    const uint64_t target = (uint64_t)(count * pct);
     uint64_t cumulative = 0;
 
     for (int i = 0; i < TIER1_BUCKETS; i++) {
-        cumulative += h->tier1[i];
+        cumulative += tier1[i];
         if (cumulative > target)
             return (uint64_t)i;
     }
     for (int i = 0; i < TIER2_BUCKETS; i++) {
-        cumulative += h->tier2[i];
+        cumulative += tier2[i];
         if (cumulative > target)
             return TIER1_MAX_US + (uint64_t)i * TIER2_STEP_US;
     }
     return TIER2_MAX_US;
+}
+
+uint64_t hist_percentile(const latency_hist_t *h, double pct)
+{
+    return tiers_percentile(h->tier1, h->tier2, h->count, pct);
+}
+
+uint64_t stats_percentile(const worker_stats_t *s, double pct)
+{
+    return tiers_percentile(s->tier1, s->tier2, s->latency_count, pct);
 }
 
 void stats_record_latency(worker_stats_t *s, uint64_t latency_us)
@@ -130,28 +144,6 @@ void stats_copy(worker_stats_t *dst, const worker_stats_t *src)
         const int m = n < src->num_tpl_latency ? n : src->num_tpl_latency;
         memcpy(tpl, src->tpl_latency, (size_t)m * sizeof(*tpl));
     }
-}
-
-uint64_t stats_percentile(const worker_stats_t *s, double pct)
-{
-    if (s->latency_count == 0) return 0;
-
-    const uint64_t target = (uint64_t)(s->latency_count * pct);
-    uint64_t cumulative = 0;
-
-    for (int i = 0; i < TIER1_BUCKETS; i++) {
-        cumulative += s->tier1[i];
-        if (cumulative > target)
-            return (uint64_t)i;
-    }
-
-    for (int i = 0; i < TIER2_BUCKETS; i++) {
-        cumulative += s->tier2[i];
-        if (cumulative > target)
-            return TIER1_MAX_US + (uint64_t)i * TIER2_STEP_US;
-    }
-
-    return TIER2_MAX_US;
 }
 
 void idle_age_record(idle_stats_t *s, const uint64_t age_us)
