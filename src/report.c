@@ -62,9 +62,8 @@ void stats_print(const worker_stats_t *s, double elapsed_sec, int num_templates,
     const uint64_t avg_us = s->latency_count ? s->latency_sum_us / s->latency_count : 0;
     format_latency(avg_buf, sizeof(avg_buf), avg_us);
 
-    const double rps = s->responses / elapsed_sec;
-    format_count(rps_buf, sizeof(rps_buf), (uint64_t)rps);
-    format_bytes(bw_buf, sizeof(bw_buf), s->bytes_read / elapsed_sec);
+    format_count(rps_buf, sizeof(rps_buf), (uint64_t)per_sec(s->responses, elapsed_sec));
+    format_bytes(bw_buf, sizeof(bw_buf), per_sec(s->bytes_read, elapsed_sec));
 
     printf("\n");
     printf("  Thread Stats   Avg      p50      p90      p99    p99.9\n");
