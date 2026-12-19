@@ -168,6 +168,7 @@ static inline void conn_settle(worker_t *w, gc_conn_t *c)
 static int start_connect(worker_t *w, const int conn_idx)
 {
     gc_conn_t *c = &w->conns[conn_idx];
+    c->gen++;   /* before socket(), which may fail: what the old one had armed is stale */
     const int fd = create_connect_socket(w->requests_per_conn > 0);
     if (fd < 0) {
         w->stats.connect_errors++;
@@ -176,7 +177,6 @@ static int start_connect(worker_t *w, const int conn_idx)
     }
 
     c->fd = fd;
-    c->gen++;
     c->state = CONN_CONNECTING;
     if (c->gen == 1) {
         /* First connect — distribute evenly across templates, or with
