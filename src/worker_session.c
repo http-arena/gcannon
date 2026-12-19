@@ -154,7 +154,7 @@ static void sess_arrive(worker_t *w, const uint64_t at)
     s->retried = 0;
     s->first = 1;
     c->tpl_idx = tpl;
-    c->stat_idx = tpl;   /* at most MAX_TRACKED_TEMPLATES (main.c) */
+    c->stat_idx = tpl;   /* at most MAX_TRACKED_TEMPLATES (options.c refuses more) */
     c->rng_state = rng ? rng : 1;   /* its think times and placeholder values */
     c->due_ns = at;
     w->sess_stats->open++;

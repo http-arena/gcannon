@@ -7,8 +7,8 @@
 #   * In WebSocket mode status_2xx IS the frame count — report_text reports it
 #     as "WS frames" — so refusals inflated the frame total above the number of
 #     frames actually received.
-#   * main.c computes `unexpected = responses - status_2xx` in uint64_t when
-#     the expected status is 2xx. A refusal carrying a 2xx pushes status_2xx
+#   * unexpected_responses (stats.c) computes `responses - status_2xx` in
+#     uint64_t when the expected status is 2xx. A refusal carrying a 2xx pushes status_2xx
 #     above responses, so that subtraction wrapped and printed
 #     "WARNING: 18446744073709547245/8751460 responses (210784761327933.2%)".
 #

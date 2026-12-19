@@ -31,7 +31,6 @@ void http_parser_reset(http_parser_t *p)
 static inline __attribute__((always_inline))
 const uint8_t *scan_headers(http_parser_t *p, const uint8_t *data, int len, int *close)
 {
-    /* Append to header_buf, look for \r\n\r\n */
     int space = (int)sizeof(p->header_buf) - p->header_buf_len - 1;
     int copy = len < space ? len : space;
     memcpy(p->header_buf + p->header_buf_len, data, copy);
@@ -63,7 +62,6 @@ const uint8_t *scan_headers(http_parser_t *p, const uint8_t *data, int len, int 
     int header_len = ret;
     p->status_code = status;
 
-    /* Find Content-Length or Transfer-Encoding in parsed headers */
     p->content_length = 0;
     p->chunked = 0;
     for (size_t i = 0; i < num_headers; i++) {
@@ -72,7 +70,6 @@ const uint8_t *scan_headers(http_parser_t *p, const uint8_t *data, int len, int 
             p->content_length = atoi(headers[i].value);
         } else if (headers[i].name_len == 17 &&
                    strncasecmp(headers[i].name, "transfer-encoding", 17) == 0) {
-            /* Check if value contains "chunked" */
             for (size_t j = 0; j + 7 <= headers[i].value_len; j++) {
                 if (strncasecmp(headers[i].value + j, "chunked", 7) == 0) {
                     p->chunked = 1;
@@ -107,7 +104,6 @@ const uint8_t *scan_headers(http_parser_t *p, const uint8_t *data, int len, int 
     p->body_received = 0;
     p->header_buf_len = 0;
 
-    /* Return pointer into original data after the headers */
     return data + consumed_from_data;
 }
 

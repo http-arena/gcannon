@@ -39,7 +39,6 @@ static int scan_placeholders(char **buf, int *len, placeholder_t **out, int *num
     *num = 0;
 
     for (;;) {
-        /* find the next {RAND: or {SEQ: */
         int at = -1;
         for (int i = from; i < *len - 5; i++) {
             if ((*buf)[i] == '{' &&
@@ -60,7 +59,6 @@ static int scan_placeholders(char **buf, int *len, placeholder_t **out, int *num
         placeholder_t *ph = &phs[n];
         memset(ph, 0, sizeof(*ph));
 
-        /* find closing } */
         const char *p = *buf + at;
         const char *end = memchr(p, '}', *len - at);
         if (!end) {
@@ -69,7 +67,6 @@ static int scan_placeholders(char **buf, int *len, placeholder_t **out, int *num
         }
         const int ph_len = (int)(end - p) + 1; /* includes { and } */
 
-        /* parse type and params */
         char tmp[128];
         const int tlen = ph_len < (int)sizeof(tmp) ? ph_len : (int)sizeof(tmp) - 1;
         memcpy(tmp, p, tlen);

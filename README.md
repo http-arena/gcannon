@@ -546,6 +546,7 @@ The source, by what it does:
 | `src/stats.c` | histograms, percentiles, merging |
 | `src/worker.c` | the io_uring engine and `worker_loop` |
 | `src/worker_session.c`, `src/worker_skew.c` | the workers' side of `--session-rate` and `--skew` |
+| `src/worker_internal.h` | what the three worker files share: the connection type, the inline helpers the loops call |
 | `src/http.c`, `src/ws.c`, `src/ktls.c` | HTTP/1.1 parsing, WebSocket frames, kernel TLS |
 
 ## Building
