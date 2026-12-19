@@ -14,47 +14,11 @@
 #include "sessions.h"
 #include "templates.h"
 
-typedef enum { CONN_CONNECTING, CONN_TLS_HANDSHAKE, CONN_WS_UPGRADING, CONN_ACTIVE,
-               CONN_CLOSED,
-               CONN_PARKED /* left alone: --skew's once quieted. Nothing is sent
-                              on it again */
-             } conn_state_t;
-
 struct ssl_st;
 struct ssl_ctx_st;
-
-typedef struct gc_conn {
-    int              fd;
-    uint16_t         gen;            /* generation counter for stale CQE detection */
-    conn_state_t     state;
-    int              tpl_idx;        /* which request template this conn uses */
-    int              stat_idx;       /* where its responses count: tpl_idx, or the
-                                        untracked slot past MAX_TRACKED_TEMPLATES */
-    int              pipeline_inflight;
-    http_parser_t    parser;
-    ws_parser_t      ws_parser;
-    struct timespec  send_times[PIPELINE_DEPTH_MAX];
-    int              send_time_head;
-    int              send_time_tail;
-    int              send_inflight;
-    int              send_total;     /* total bytes we intended to send */
-    int              send_done;      /* bytes confirmed sent so far */
-    const char      *send_buf;       /* buffer currently in flight (for partial-send resubmit) */
-    int              requests_sent;  /* total requests sent on this connection */
-    int              responses_recv; /* total responses received on this connection */
-    char            *scratch_buf;    /* per-conn buffer for placeholder substitution */
-    int              scratch_len;    /* allocated size of scratch_buf */
-    uint64_t         rng_state;      /* xorshift64 state for RAND placeholders */
-    int              settled;        /* first setup attempt finished (ready or failed) */
-    int              holds_slot;     /* --connect-limit: its first attempt is in flight */
-    struct ssl_st   *ssl;            /* only while the TLS handshake runs */
-    ktls_secrets_t   tls_secrets;    /* traffic secrets captured during it */
-    /* --rate: when this connection's next request is due (CLOCK_MONOTONIC ns).
-       It only ever moves forward one interval per request, and survives
-       reconnects, so time lost to a stall is owed rather than forgotten. */
-    uint64_t         due_ns;
-    int              pace_pending;   /* due while the previous send was still in flight */
-} gc_conn_t;
+struct gc_conn;
+struct sess_slot;
+struct pace_entry;
 
 /* What main asks of a worker, as bits of worker_t.ctl. The worker does it at
    the top of its loop, from its own thread, so its stats and connections are
@@ -74,32 +38,13 @@ enum {
     CTL_STEP     = 1 << 9,  /* --session-rate: sessions arrive at arr_rate_next from now */
 };
 
-/* --session-rate: the session a slot of conns holds. The slot is free when
-   left is 0. Its connection and the request it is on live in the slot's
-   gc_conn_t: due_ns is when that request was due, so its latency counts from
-   there, and rng_state draws its think times and placeholder values. */
-typedef struct sess_slot {
-    int     left;      /* responses the session still waits for */
-    int     close;     /* the server said Connection: close on this connection */
-    uint8_t retried;   /* the request in flight was sent again once already */
-    uint8_t first;     /* its first connection isn't up yet: the connect time counts */
-} sess_slot_t;
-
-/* --rate: one queued send. Stale entries (the connection closed, or was
-   rescheduled) are recognised by gen/due and dropped when they surface. */
-typedef struct pace_entry {
-    uint64_t due_ns;
-    int      conn_idx;
-    uint16_t gen;
-} pace_entry_t;
-
 typedef struct worker {
     struct io_uring           ring;
     struct io_uring_buf_ring *buf_ring;
     uint8_t                  *buf_slab;
     uint32_t                  buf_index;
     uint32_t                  buf_mask;
-    gc_conn_t                *conns;
+    struct gc_conn           *conns;
     int                       num_conns;
 
     const struct sockaddr_in *server_addrs;      /* --addr-span consecutive targets */
@@ -145,7 +90,7 @@ typedef struct worker {
     uint64_t                  epoch_ns;          /* one clock for every worker: connection g
                                                     sends at epoch + its offset + k*interval */
     int                       total_conns;       /* -c, across all workers */
-    pace_entry_t             *pace_heap;         /* min-heap on due_ns */
+    struct pace_entry        *pace_heap;         /* min-heap on due_ns */
     int                       pace_len;
     int                       pace_cap;
 
@@ -219,7 +164,7 @@ typedef struct worker {
        dropped when there is none. A session's next request waits in pace_heap
        until it is due. */
     const sess_plan_t        *sess_plan;
-    sess_slot_t              *sess;              /* each slot's session */
+    struct sess_slot         *sess;              /* each slot's session */
     int                      *sess_free;         /* the free slots, a stack */
     int                       sess_nfree;
     double                    arr_rate;          /* sessions a second; 0 = none yet */

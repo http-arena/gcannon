@@ -24,7 +24,7 @@ void format_count(char *buf, size_t sz, uint64_t n)
         snprintf(buf, sz, "%lu", n);
 }
 
-void format_bytes(char *buf, size_t sz, double bytes_per_sec)
+static void format_bytes(char *buf, size_t sz, double bytes_per_sec)
 {
     if (bytes_per_sec >= 1073741824.0)
         snprintf(buf, sz, "%.2fGB/s", bytes_per_sec / 1073741824.0);

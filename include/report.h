@@ -18,7 +18,6 @@ void stats_print_rate(const worker_stats_t *s, double elapsed_sec,
 
 void format_latency(char *buf, size_t sz, uint64_t us);
 void format_count(char *buf, size_t sz, uint64_t n);
-void format_bytes(char *buf, size_t sz, double bytes_per_sec);
 /* A window's req/s, p50, p90, p99 and p99.9, as the step tables give them */
 void format_window(char col[5][32], const window_figs_t *w);
 

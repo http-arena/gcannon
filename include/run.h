@@ -42,9 +42,6 @@ typedef struct run {
 /* Print the banner and start the workers */
 void run_start(run_t *r, const options_t *o, request_tpl_t *templates, int num_templates);
 
-/* Stop the workers and wait for them; what they hold stays to be read */
-void run_join(run_t *r);
-
 /* The modes: --ramp-p99's and --session-rate's steps, or one window (the
    plain run and --skew). -1 to report the run, or else the exit code. */
 int  run_steps(run_t *r);

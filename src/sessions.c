@@ -8,7 +8,44 @@
 #include "report.h"
 #include "run.h"
 
-void sess_stats_merge(sess_stats_t *dst, const sess_stats_t *src, const int later)
+/* --session-rate: one template's figures in a window */
+typedef struct sess_tpl {
+    uint64_t responses;
+    uint64_t p50_us, p99_us, p999_us;
+} sess_tpl_t;
+
+/* --session-rate: one window of a step */
+typedef struct sess_step {
+    int            step;           /* 1-based; a window measured again keeps it */
+    int            rate;
+    int            retry;          /* a later window of a step whose first failed */
+    ramp_verdict_t verdict;
+    window_figs_t  win;
+    uint64_t       arrivals, dropped, completed, failed;
+    uint64_t       open, silent;
+    uint64_t       requests;
+    uint64_t       connect_p50_us, connect_p99_us, connect_samples;
+    uint64_t       reconnects, retried;
+    uint64_t       connect_errors, read_errors;
+    uint64_t       status_2xx, status_3xx, status_4xx, status_5xx, status_other;
+    uint64_t       unexpected;     /* responses outside the expected status class */
+    int            num_tpl;
+    sess_tpl_t     tpl[MAX_TRACKED_TEMPLATES];
+} sess_step_t;
+
+/* --session-rate: a line of the timeline */
+typedef struct sess_row {
+    double   t;                /* when it was cut, from the first step's start */
+    int      step;
+    uint64_t open;             /* sessions open then */
+    uint64_t arrivals, completed;   /* in the interval */
+    double   rps;
+    uint64_t p50_us, p99_us;
+} sess_row_t;
+
+/* Add src's counts to dst's. Across workers the open counts add up too; over
+   time (later = 1) dst takes src's, the later ones. */
+static void sess_stats_merge(sess_stats_t *dst, const sess_stats_t *src, const int later)
 {
     dst->arrivals  += src->arrivals;
     dst->dropped   += src->dropped;
@@ -60,7 +97,7 @@ void sess_print_plan(const run_t *r)
     }
 }
 
-void sess_print_header(FILE *out, const int num_templates)
+static void sess_print_header(FILE *out, const int num_templates)
 {
     fprintf(out, "  %4s  %8s  %8s  %9s  %8s  %8s  %8s  %8s%s\n",
             "Step", "Rate", "Open", "Req/s", "p50", "p90", "p99", "p99.9",
@@ -68,7 +105,7 @@ void sess_print_header(FILE *out, const int num_templates)
     fflush(out);
 }
 
-void sess_print_step(FILE *out, const sess_step_t *st, const uint64_t p99_max_us, const int again)
+static void sess_print_step(FILE *out, const sess_step_t *st, const uint64_t p99_max_us, const int again)
 {
     char open[32], col[5][32];
     format_count(open, sizeof(open), st->open);
@@ -112,7 +149,7 @@ void sess_print_step(FILE *out, const sess_step_t *st, const uint64_t p99_max_us
     fflush(out);
 }
 
-void sess_print_row(FILE *out, const sess_row_t *r)
+static void sess_print_row(FILE *out, const sess_row_t *r)
 {
     char open[32], arrived[32], done[32], rps[32], p50[32], p99[32];
     format_count(open,    sizeof(open),    r->open);
@@ -387,7 +424,6 @@ static worker_stats_t *sess_steps(sess_run_t *r)
     const sess_plan_t *p = &r->o->sess_plan;
     sess_result_t *res = r->res;
     worker_stats_t *cur = r->a, *best = NULL, *last = NULL;
-    int cap = 0;
     res->best = -1;
     res->stop = RAMP_INTERRUPTED;
 
@@ -430,10 +466,8 @@ static worker_stats_t *sess_steps(sess_run_t *r)
             fprintf(stderr, "gcannon: step %d window closed\n", r->step);
             const double elapsed = snap_elapsed(r->ctxs, r->num_threads, &opened);
 
-            if (res->num_steps == cap) {
-                cap = cap ? cap * 2 : 16;
-                res->steps = xrealloc(res->steps, (size_t)cap * sizeof(*res->steps));
-            }
+            if (res->num_steps % 16 == 0)
+                res->steps = xrealloc(res->steps, (size_t)(res->num_steps + 16) * sizeof(*res->steps));
             const sess_step_t st = sess_evaluate(r, cur, r->win.ss, t > 0, elapsed);
             res->steps[res->num_steps++] = st;
             passed = st.verdict == RAMP_OK;

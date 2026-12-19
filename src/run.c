@@ -181,7 +181,8 @@ void run_start(run_t *r, const options_t *o, request_tpl_t *templates, const int
     }
 }
 
-void run_join(run_t *r)
+/* Stop the workers and wait for them; what they hold stays to be read */
+static void run_join(run_t *r)
 {
     g_running = 0;
     for (int i = 0; i < r->o->num_threads; i++)

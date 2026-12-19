@@ -36,22 +36,8 @@ typedef enum {
     RAMP_END,           /* --session-rate: every step passed */
 } ramp_verdict_t;
 
-typedef struct ramp_step {
-    int            connections;   /* the step's connection count */
-    int            set_up;        /* ...of which settled before the window opened */
-    int            retry;         /* the second window of a step whose first failed */
-    ramp_verdict_t verdict;
-    window_figs_t  win;
-    uint64_t       active;        /* connections open when the window closed */
-    uint64_t       dead;          /* see conns_dead */
-    uint64_t       silent;        /* see conns_silent */
-    uint64_t       errors;        /* connect + read errors + refused upgrades */
-    uint64_t       unexpected;    /* responses outside the expected status class */
-    uint64_t       dropped;       /* connections the server closed, so reopened */
-} ramp_step_t;
-
 typedef struct ramp_result {
-    ramp_step_t   *steps;         /* every window measured, in order */
+    struct ramp_step *steps;         /* every window measured, in order */
     int            num_steps;
     int            best;          /* the best window (lowest p99) of the last step
                                      that passed, -1 if none did */
@@ -69,8 +55,6 @@ void ramp_verdict_describe(char *buf, size_t sz, ramp_verdict_t v, uint64_t unex
 /* The plan for the banner, the step table (a header, then one line per window
    as it is measured), the outcome after the results, and the JSON block */
 void ramp_print_plan(const struct run *r);
-void ramp_print_header(FILE *out);
-void ramp_print_step(FILE *out, const ramp_step_t *st, uint64_t p99_max_us, int again);
 void ramp_print_result(const struct run *r);
 void ramp_print_json(const struct run *r);
 

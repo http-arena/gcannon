@@ -17,6 +17,65 @@
 
 #include <openssl/ssl.h>
 
+typedef enum { CONN_CONNECTING, CONN_TLS_HANDSHAKE, CONN_WS_UPGRADING, CONN_ACTIVE,
+               CONN_CLOSED,
+               CONN_PARKED /* left alone: --skew's once quieted. Nothing is sent
+                              on it again */
+             } conn_state_t;
+
+
+typedef struct gc_conn {
+    int              fd;
+    uint16_t         gen;            /* generation counter for stale CQE detection */
+    conn_state_t     state;
+    int              tpl_idx;        /* which request template this conn uses */
+    int              stat_idx;       /* where its responses count: tpl_idx, or the
+                                        untracked slot past MAX_TRACKED_TEMPLATES */
+    int              pipeline_inflight;
+    http_parser_t    parser;
+    ws_parser_t      ws_parser;
+    struct timespec  send_times[PIPELINE_DEPTH_MAX];
+    int              send_time_head;
+    int              send_time_tail;
+    int              send_inflight;
+    int              send_total;     /* total bytes we intended to send */
+    int              send_done;      /* bytes confirmed sent so far */
+    const char      *send_buf;       /* buffer currently in flight (for partial-send resubmit) */
+    int              requests_sent;  /* total requests sent on this connection */
+    int              responses_recv; /* total responses received on this connection */
+    char            *scratch_buf;    /* per-conn buffer for placeholder substitution */
+    int              scratch_len;    /* allocated size of scratch_buf */
+    uint64_t         rng_state;      /* xorshift64 state for RAND placeholders */
+    int              settled;        /* first setup attempt finished (ready or failed) */
+    int              holds_slot;     /* --connect-limit: its first attempt is in flight */
+    struct ssl_st   *ssl;            /* only while the TLS handshake runs */
+    ktls_secrets_t   tls_secrets;    /* traffic secrets captured during it */
+    /* --rate: when this connection's next request is due (CLOCK_MONOTONIC ns).
+       It only ever moves forward one interval per request, and survives
+       reconnects, so time lost to a stall is owed rather than forgotten. */
+    uint64_t         due_ns;
+    int              pace_pending;   /* due while the previous send was still in flight */
+} gc_conn_t;
+
+/* --session-rate: the session a slot of conns holds. The slot is free when
+   left is 0. Its connection and the request it is on live in the slot's
+   gc_conn_t: due_ns is when that request was due, so its latency counts from
+   there, and rng_state draws its think times and placeholder values. */
+typedef struct sess_slot {
+    int     left;      /* responses the session still waits for */
+    int     close;     /* the server said Connection: close on this connection */
+    uint8_t retried;   /* the request in flight was sent again once already */
+    uint8_t first;     /* its first connection isn't up yet: the connect time counts */
+} sess_slot_t;
+
+/* --rate: one queued send. Stale entries (the connection closed, or was
+   rescheduled) are recognised by gen/due and dropped when they surface. */
+typedef struct pace_entry {
+    uint64_t due_ns;
+    int      conn_idx;
+    uint16_t gen;
+} pace_entry_t;
+
 static inline struct io_uring_sqe *sqe_get(struct io_uring *ring)
 {
     struct io_uring_sqe *sqe = io_uring_get_sqe(ring);

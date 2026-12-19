@@ -7,6 +7,20 @@
 #include "report.h"
 #include "run.h"
 
+typedef struct ramp_step {
+    int            connections;   /* the step's connection count */
+    int            set_up;        /* ...of which settled before the window opened */
+    int            retry;         /* the second window of a step whose first failed */
+    ramp_verdict_t verdict;
+    window_figs_t  win;
+    uint64_t       active;        /* connections open when the window closed */
+    uint64_t       dead;          /* see conns_dead */
+    uint64_t       silent;        /* see conns_silent */
+    uint64_t       errors;        /* connect + read errors + refused upgrades */
+    uint64_t       unexpected;    /* responses outside the expected status class */
+    uint64_t       dropped;       /* connections the server closed, so reopened */
+} ramp_step_t;
+
 const char *ramp_verdict_name(const ramp_verdict_t v)
 {
     switch (v) {
@@ -88,14 +102,14 @@ void ramp_print_plan(const run_t *r)
            p->start, plural((uint64_t)p->start), step, thr);
 }
 
-void ramp_print_header(FILE *out)
+static void ramp_print_header(FILE *out)
 {
     fprintf(out, "  %8s  %9s  %8s  %8s  %8s  %8s\n",
             "Conns", "Req/s", "p50", "p90", "p99", "p99.9");
     fflush(out);
 }
 
-void ramp_print_step(FILE *out, const ramp_step_t *st, const uint64_t p99_max_us,
+static void ramp_print_step(FILE *out, const ramp_step_t *st, const uint64_t p99_max_us,
                      const int again)
 {
     char col[5][32];
@@ -248,7 +262,6 @@ const worker_stats_t *run_ramp(run_t *r, worker_stats_t *alt)
     FILE *out = r->o->json_mode ? stderr : stdout;   /* the step table, beside --json's */
     ramp_result_t *res = &r->ramp;
     worker_stats_t *a = &r->total, *b = alt, *cur = a, *best = NULL;
-    int cap = 0;
     res->best = -1;
     res->stop = RAMP_INTERRUPTED;
 
@@ -289,10 +302,8 @@ const worker_stats_t *run_ramp(run_t *r, worker_stats_t *alt)
             /* The window closed when the last worker copied its stats out */
             const double elapsed = snap_elapsed(ctxs, num_threads, &opened);
 
-            if (res->num_steps == cap) {
-                cap = cap ? cap * 2 : 16;
-                res->steps = xrealloc(res->steps, (size_t)cap * sizeof(*res->steps));
-            }
+            if (res->num_steps % 16 == 0)
+                res->steps = xrealloc(res->steps, (size_t)(res->num_steps + 16) * sizeof(*res->steps));
             const ramp_step_t st = ramp_evaluate(cur, r->o, n, settled, w > 0, elapsed);
             res->steps[res->num_steps++] = st;
 
