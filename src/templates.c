@@ -357,7 +357,9 @@ static int load_raw(options_t *o, request_tpl_t **out, int *num)
         if (scan_placeholders(&raw, &raw_len, &tpl->ph, &tpl->num_ph, paths[f]) != 0) {
             free(raw); free_paths(paths, count); return -1;
         }
-        build_pipeline_from_raw(raw, raw_len, o->pipeline_depth, tpl);
+        if (build_pipeline_from_raw(raw, raw_len, o->pipeline_depth, tpl) < 0) {
+            free(raw); free_paths(paths, count); return -1;
+        }
         tpl->idempotent = idempotent_method(raw, raw_len);
         *num = f + 1;
         free(raw);

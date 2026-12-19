@@ -645,7 +645,8 @@ void worker_init(worker_t *w, const worker_cfg_t *c)
     w->running           = c->running;
 
     if (c->per_tpl_latency && c->num_templates > 1) {
-        w->stats.tpl_latency = calloc(c->num_templates, sizeof(latency_hist_t));
+        w->stats.tpl_latency = need(calloc(c->num_templates, sizeof(latency_hist_t)),
+                                    c->id, "calloc");
         w->stats.num_tpl_latency = c->num_templates;
     }
 

@@ -184,7 +184,7 @@ void run_start(run_t *r, const options_t *o, request_tpl_t *templates, const int
     }
 
     if (o->per_tpl_latency && num_templates > 1) {
-        r->total.tpl_latency = calloc(num_templates, sizeof(latency_hist_t));
+        r->total.tpl_latency = xcalloc(num_templates, sizeof(latency_hist_t));
         r->total.num_tpl_latency = num_templates;
     }
 }
@@ -351,7 +351,7 @@ int run_report(run_t *r)
     int num_prev = history ? history->count : 0;
     run_record_t *prev_runs = NULL;
     if (num_prev > 0) {
-        prev_runs = malloc(num_prev * sizeof(run_record_t));
+        prev_runs = xcalloc(num_prev, sizeof(run_record_t));
         memcpy(prev_runs, history->runs, num_prev * sizeof(run_record_t));
     }
 
