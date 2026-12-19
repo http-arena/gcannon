@@ -203,25 +203,26 @@ static void skew_tpl_fill(skew_tpl_t *out, const worker_stats_t *s, const int t,
  * that thread moves between CPUs, as long as it mostly stays put; a server that
  * hands requests to any thread scatters its connections at random.
  *
- * Then share_pct of those CPUs, whole ones, go quiet (with --skew-keep, all but
- * that many): their connections stop sending and stay open. The CPUs that keep their load are spread over as many
- * cores as there are, so that a server pinned to its CPUs loses what one the
- * scheduler places would. A CPU with under a quarter of the median CPU's
- * connections is no CPU of the server's, but a stray reading. Only connections
- * placed on a CPU that keeps its load stay busy: those on a stray CPU, with no
- * reading, or reopened in between go quiet too, so every server keeps the
- * same share of its connections busy, wherever its readings fall. With
- * --skew-active, exactly that many of them stay busy, as evenly as they can
- * over the CPUs that keep their load, picked in a shuffled order so that they
- * are spread over gcannon's threads and not its first connections. The run
- * fails when those CPUs hold fewer.
+ * Then --skew's share of those CPUs, whole ones, go quiet (with --skew-keep,
+ * all but that many): their connections stop sending and stay open. The CPUs
+ * that keep their load are spread over as many cores as there are, so that a
+ * server pinned to its CPUs loses what one the scheduler places would. A CPU
+ * with under a quarter of the median CPU's connections is no CPU of the
+ * server's, but a stray reading. Only connections placed on a CPU that keeps
+ * its load stay busy: those on a stray CPU, with no reading, or reopened in
+ * between go quiet too, so every server keeps the same share of its
+ * connections busy, wherever its readings fall. With --skew-active, exactly
+ * that many of them stay busy, as evenly as they can over the CPUs that keep
+ * their load, picked in a shuffled order so that they are spread over
+ * gcannon's threads and not its first connections. The run fails when those
+ * CPUs hold fewer.
  *
  * --skew-cost quiets nothing: the --skew-active busy ones take the second
  * request and every other connection the first, so the work stays the same and
  * only where it lands changes. Its readings run in a closed loop, which keeps
  * a server's threads on their CPUs where the --rate pace would let them roam.
  *
- * Then settle_sec, for the server to do whatever it does about it, and the
+ * Then --skew-settle, for the server to do whatever it does about it, and the
  * caller measures the skewed window. Returns 0, or -1 when Ctrl-C came, or the
  * even window had no responses, or no reading placed a connection anywhere. */
 int skew_run(run_t *r)

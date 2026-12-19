@@ -110,7 +110,7 @@ static void ramp_print_header(FILE *out)
 }
 
 static void ramp_print_step(FILE *out, const ramp_step_t *st, const uint64_t p99_max_us,
-                     const int again)
+                            const int again)
 {
     char col[5][32];
     format_window(col, &st->win);

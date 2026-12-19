@@ -36,11 +36,11 @@ typedef enum {
 } ramp_verdict_t;
 
 typedef struct ramp_result {
-    struct ramp_step *steps;         /* every window measured, in order */
-    int            num_steps;
-    int            best;          /* the best window (lowest p99) of the last step
+    struct ramp_step *steps;      /* every window measured, in order */
+    int               num_steps;
+    int               best;       /* the best window (lowest p99) of the last step
                                      that passed, -1 if none did */
-    ramp_verdict_t stop;          /* why the ramp ended */
+    ramp_verdict_t    stop;       /* why the ramp ended */
 } ramp_result_t;
 
 /* The word --json reports for a verdict */
@@ -51,8 +51,7 @@ const char *ramp_verdict_name(ramp_verdict_t v);
 void ramp_verdict_describe(char *buf, size_t sz, ramp_verdict_t v, uint64_t unexpected,
                            uint64_t errors, uint64_t p99_max_us);
 
-/* The plan for the banner, the step table (a header, then one line per window
-   as it is measured), the outcome after the results, and the JSON block */
+/* The plan for the banner, the outcome after the results, and the JSON block */
 void ramp_print_plan(const struct run *r);
 void ramp_print_result(const struct run *r);
 void ramp_print_json(const struct run *r);

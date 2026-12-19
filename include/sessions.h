@@ -61,10 +61,8 @@ typedef struct sess_result {
     int                 num_rows;
 } sess_result_t;
 
-
-/* The plan for the banner (the lists as given on the command line), the step
-   table (a header, then a line per window as it is measured), a line of the
-   timeline, the outcome after the results, and the JSON block */
+/* The plan for the banner (the lists as given on the command line), the
+   outcome after the results, and the JSON block */
 void sess_print_plan(const struct run *r);
 void sess_print_result(const struct run *r);
 void sess_print_json(const struct run *r);

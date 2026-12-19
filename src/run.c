@@ -209,8 +209,8 @@ int run_steps(run_t *r)
     return -1;
 }
 
-/* The plain run and --skew: a warmup, then
-   one window of -d. -1 to report it, or else the exit code. */
+/* The plain run and --skew: a warmup, then one window of -d. -1 to report
+   it, or else the exit code. */
 int run_window(run_t *r)
 {
     const options_t *o = r->o;

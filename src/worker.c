@@ -586,9 +586,10 @@ static void stats_window_reset(worker_t *w)
     clock_gettime(CLOCK_MONOTONIC, &w->window_start);
 }
 
-/* --ramp-p99: copy the stats out for main as a step's window closes, with
- * what only this thread can see: how many connections are open, how many
- * lost their socket, and how many have had no response all window.
+/* CTL_SNAPSHOT without --session-rate: copy the stats out for main as a
+ * window closes, a --ramp-p99 step's or --skew's even one, with what only this
+ * thread can see, for the ramp's checks: how many connections are open, how
+ * many lost their socket, and how many have had no response all window.
  *
  * That last one is what a p99 can't show. A closed loop sends nothing more on
  * a connection that is waiting, so a request the server never answers (a

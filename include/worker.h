@@ -21,7 +21,8 @@ struct pace_entry;
    that. */
 enum {
     CTL_RESET    = 1 << 0,  /* zero the stats: the window opens */
-    CTL_SNAPSHOT = 1 << 1,  /* --ramp-p99: copy them to snap, the step's window closed */
+    CTL_SNAPSHOT = 1 << 1,  /* copy them to snap, a window closed: --ramp-p99's steps,
+                               --skew's even one, --session-rate's cuts */
     CTL_GROW     = 1 << 2,  /* --ramp-p99: open connections up to conn_target_next */
     CTL_LOOK     = 1 << 3,  /* --skew: note the CPU that last answered each connection */
     CTL_QUIET    = 1 << 4,  /* --skew: park the connections main marked in quiet */
@@ -169,13 +170,13 @@ typedef struct worker {
     unsigned                  addr_next;         /* --addr-span: the next connection's address */
     sess_stats_t             *sess_stats;        /* counters since the last snapshot... */
     sess_stats_t             *sess_snap;         /* ...and as they were at it */
-    _Atomic int               sess_up;           /* session_loop is running: main's ctl
-                                                    bits set before would have been lost
-                                                    to worker_init's memset */
+    _Atomic int               sess_up;           /* session_loop is running: main starts
+                                                    the timeline once every worker's is */
 } worker_t;
 
-/* Allocate what the worker needs, from its own thread (the ring is
-   SINGLE_ISSUER). run_start has filled in its settings. */
+/* Set the worker up from its own thread (the ring is SINGLE_ISSUER): what it
+   allocates, the ring, the TLS context, timer slack, and its first connects.
+   run_start has filled in its settings. */
 void worker_init(worker_t *w);
 
 /* Main event loop — blocks until *running == 0 */

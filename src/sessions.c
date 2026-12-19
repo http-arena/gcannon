@@ -428,8 +428,8 @@ static worker_stats_t *sess_steps(sess_ctx_t *r)
     res->best = -1;
     res->stop = RAMP_INTERRUPTED;
 
-    /* No warmup: wait only for every worker's loop to run, so the first
-       CTL_STEP reaches it */
+    /* No warmup: the step table and the timeline's clock start once every
+       worker's loop runs, so the first step's settle isn't spent setting up */
     for (int i = 0; i < r->num_threads && g_running; i++)
         while (!atomic_load_explicit(&r->ctxs[i].worker.sess_up, memory_order_acquire) &&
                g_running)

@@ -38,9 +38,8 @@
 #                  the results are its window with the lowest p99, which
 #                  ramp.best names
 #   tries 1        --ramp-tries 1: a failing step is not measured again
-#   arg errors     --ramp, --ramp-step and
-#                  --ramp-tries need --ramp-p99, which needs a unit, stays under
-#                  5s; --ramp sits between -t and -c;
+#   arg errors     --ramp, --ramp-step and --ramp-tries need --ramp-p99, which
+#                  needs a unit, stays under 5s; --ramp sits between -t and -c;
 #                  --ramp-step takes x<factor> or +<n>; --ramp-tries 1 to 10
 #   no ramp        without --ramp-p99 the output carries no ramp lines
 #

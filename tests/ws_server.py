@@ -5,13 +5,15 @@ WebSocket echo server that can refuse a share of upgrade handshakes.
 A refused upgrade is a failed handshake, not a response to a benchmark request.
 Refusing with a 2xx is the interesting case: it used to be tallied into
 status_2xx, which in WebSocket mode is also what gets reported as "WS frames",
-and which main.c subtracts from `responses` when checking the expected status.
-Pushing it above `responses` underflowed that unsigned subtraction.
+and which unexpected_responses (stats.c) subtracts from `responses` when
+checking the expected status. Pushing it above `responses` underflowed that
+unsigned subtraction.
 
 gcannon sends a fixed masked text frame per request (a 2-, 4- or 10-byte
 header, a 4-byte mask and the payload), so frames are a known constant size
-and can be counted by byte total rather than fully parsed. It also waits for the 101 before sending any frame,
-so the handshake reply never shares a write with frame data.
+and can be counted by byte total rather than fully parsed. It also waits for
+the 101 before sending any frame, so the handshake reply never shares a write
+with frame data.
 
   --payload N        the size of gcannon's message (--ws-msg), echoed back
   --refuse-every N   refuse every Nth upgrade (0 = never refuse)
