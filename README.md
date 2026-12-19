@@ -466,36 +466,47 @@ Each template gets its own percentile breakdown (avg, p50, p90, p99, p99.9). Onl
 
 ### JSON Mode (`--json`)
 
-Machine-readable output for scripts, CI pipelines, and dashboards. Prints a single JSON object to stdout with no banner or progress output.
+Machine-readable output for scripts, CI pipelines, and dashboards. Prints a single JSON object to stdout with no banner or progress output. The Default run above, with `--json`:
 
 ```bash
-gcannon http://localhost:8080/ -c 512 -t 8 -d 10s --json
+gcannon http://localhost:8080/json -c 512 -t 1 -p 16 -d 5s --json
 ```
 
 ```json
 {
-  "target": "localhost:8080/",
+  "version": "0.17.0",
+  "target": "localhost:8080/json",
   "mode": "http",
   "connections": 512,
-  "threads": 8,
-  "pipeline_depth": 1,
-  "duration_sec": 10,
-  "elapsed_sec": 10.001,
-  "requests": 9647800,
-  "responses": 9647800,
-  "rps": 964702.93,
-  "bandwidth_bps": 72352719.50,
-  "bytes_read": 723548160,
+  "threads": 1,
+  "pipeline_depth": 16,
+  "duration_sec": 5,
+  "elapsed_sec": 5.000,
+  "requests": 19529616,
+  "responses": 19529616,
+  "rps": 3905645.15,
+  "bandwidth_bps": 601469353.47,
+  "bytes_read": 3007560864,
   "latency_us": {
-    "avg": 530,
-    "p50": 490,
-    "p90": 820,
-    "p99": 1950,
-    "p999": 4100,
-    "samples": 9647780
+    "avg": 2096,
+    "p50": 2094,
+    "p90": 2152,
+    "p99": 2219,
+    "p999": 2298,
+    "samples": 19529616
   },
-  "status": { "2xx": 9647800, "3xx": 0, "4xx": 0, "5xx": 0, "other": 0 },
-  "errors": { "connect": 0, "read": 0, "timeout": 0 },
+  "status": {
+    "2xx": 19529616,
+    "3xx": 0,
+    "4xx": 0,
+    "5xx": 0,
+    "other": 0
+  },
+  "errors": {
+    "connect": 0,
+    "read": 0,
+    "timeout": 0
+  },
   "reconnects": 0
 }
 ```
