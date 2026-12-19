@@ -594,111 +594,94 @@ static void *need(void *p, const int id, const char *what)
     return p;
 }
 
-void worker_init(worker_t *w, const int id,
-                 const struct sockaddr_in *addrs, const int num_addrs,
-                 request_tpl_t *templates, const int num_templates, const int pipeline_depth,
-                 const int num_conns, const int conn_offset, const int requests_per_conn,
-                 const int expected_status, const int ws_mode,
-                 const char *ws_host, const int ws_port, const char *ws_path,
-                 const uint8_t *ws_payload, const int ws_payload_len,
-                 const int recv_buf_size,
-                 const int cqe_latency, const int per_tpl_latency,
-                 const int tls, const char *tls_sni,
-                 const uint64_t interval_ns, const uint64_t epoch_ns, const int total_conns,
-                 const int connect_limit, const int conn_target, const uint64_t ramp_p99_us,
-                 const int num_active, const int active_offset, const int total_active,
-                 const int ramp_floor, const uint64_t ramp_up_ns, const double ramp_frac,
-                 const uint64_t slot_ns, const uint64_t slot_base_ns, const int spread_slots,
-                 const int skew_looks, const int cost_heavy, const int cost_total,
-                 const uint64_t seed, const int seed_set, const int no_catch_up,
-                 const sess_plan_t *plan, volatile int *running)
+void worker_init(worker_t *w, const worker_cfg_t *c)
 {
     memset(w, 0, sizeof(*w));
 
-    if (pipeline_depth > PIPELINE_DEPTH_MAX) {
+    if (c->pipeline_depth > PIPELINE_DEPTH_MAX) {
         fprintf(stderr, "[w%d] pipeline_depth %d exceeds PIPELINE_DEPTH_MAX (%d)\n",
-                id, pipeline_depth, PIPELINE_DEPTH_MAX);
+                c->id, c->pipeline_depth, PIPELINE_DEPTH_MAX);
         exit(1);
     }
 
-    w->id                = id;
-    w->server_addrs      = addrs;
-    w->num_addrs         = num_addrs > 0 ? num_addrs : 1;
-    w->interval_ns       = interval_ns;
-    w->epoch_ns          = epoch_ns;
-    w->total_conns       = total_conns > 0 ? total_conns : num_conns;
-    w->connect_limit     = connect_limit;
-    w->num_active        = num_active;
-    w->active_offset     = active_offset;
-    w->total_active      = total_active > 0 ? total_active : num_active;
-    w->ramp_floor        = ramp_floor;
-    w->ramp_up_ns        = ramp_up_ns;
-    w->ramp_frac         = ramp_frac;
-    w->timeline          = ramp_up_ns > 0 || num_active < num_conns;
-    w->slot_ns           = slot_ns;
-    w->slot_base_ns      = slot_base_ns;
-    w->spread_slots      = spread_slots;
-    w->skew_looks        = skew_looks;
-    w->cost_heavy        = cost_heavy;   /* before the first connect below */
-    w->cost_total        = cost_total;
-    w->seed              = seed;         /* before the first connect, too */
-    w->seed_set          = seed_set;
-    w->no_catch_up       = no_catch_up;
-    w->conn_target       = conn_target > 0 && conn_target < num_active
-                         ? conn_target : num_active;
-    w->ramp_p99_us       = ramp_p99_us;
-    w->templates         = templates;
-    w->num_templates     = num_templates;
-    w->pipeline_depth    = pipeline_depth;
-    w->num_conns         = num_conns;
-    w->conn_offset       = conn_offset;
-    w->requests_per_conn = requests_per_conn;
-    w->expected_status   = expected_status;
-    w->ws_mode           = ws_mode;
-    w->recv_buf_size     = recv_buf_size;
-    w->cqe_latency       = cqe_latency;
-    w->ktls              = tls;
-    w->tls_sni           = tls_sni;
-    w->running           = running;
+    w->id                = c->id;
+    w->server_addrs      = c->addrs;
+    w->num_addrs         = c->num_addrs > 0 ? c->num_addrs : 1;
+    w->interval_ns       = c->interval_ns;
+    w->epoch_ns          = c->epoch_ns;
+    w->total_conns       = c->total_conns > 0 ? c->total_conns : c->num_conns;
+    w->connect_limit     = c->connect_limit;
+    w->num_active        = c->num_active;
+    w->active_offset     = c->active_offset;
+    w->total_active      = c->total_active > 0 ? c->total_active : c->num_active;
+    w->ramp_floor        = c->ramp_floor;
+    w->ramp_up_ns        = c->ramp_up_ns;
+    w->ramp_frac         = c->ramp_frac;
+    w->timeline          = c->ramp_up_ns > 0 || c->num_active < c->num_conns;
+    w->slot_ns           = c->slot_ns;
+    w->slot_base_ns      = c->slot_base_ns;
+    w->spread_slots      = c->spread_slots;
+    w->skew_looks        = c->skew_looks;
+    w->cost_heavy        = c->cost_heavy;   /* before the first connect below */
+    w->cost_total        = c->cost_total;
+    w->seed              = c->seed;         /* before the first connect, too */
+    w->seed_set          = c->seed_set;
+    w->no_catch_up       = c->no_catch_up;
+    w->conn_target       = c->conn_target > 0 && c->conn_target < c->num_active
+                         ? c->conn_target : c->num_active;
+    w->ramp_p99_us       = c->ramp_p99_us;
+    w->templates         = c->templates;
+    w->num_templates     = c->num_templates;
+    w->pipeline_depth    = c->pipeline_depth;
+    w->num_conns         = c->num_conns;
+    w->conn_offset       = c->conn_offset;
+    w->requests_per_conn = c->requests_per_conn;
+    w->expected_status   = c->expected_status;
+    w->ws_mode           = c->ws_mode;
+    w->recv_buf_size     = c->recv_buf_size;
+    w->cqe_latency       = c->cqe_latency;
+    w->ktls              = c->tls;
+    w->tls_sni           = c->tls_sni;
+    w->running           = c->running;
 
-    if (per_tpl_latency && num_templates > 1) {
-        w->stats.tpl_latency = calloc(num_templates, sizeof(latency_hist_t));
-        w->stats.num_tpl_latency = num_templates;
+    if (c->per_tpl_latency && c->num_templates > 1) {
+        w->stats.tpl_latency = calloc(c->num_templates, sizeof(latency_hist_t));
+        w->stats.num_tpl_latency = c->num_templates;
     }
 
-    if (num_active < num_conns)
-        w->idle = need(calloc(1, sizeof(*w->idle)), id, "calloc");
+    if (c->num_active < c->num_conns)
+        w->idle = need(calloc(1, sizeof(*w->idle)), c->id, "calloc");
 
-    if (skew_looks > 0) {
-        w->look_cpu  = need(malloc((size_t)num_active * skew_looks * sizeof(*w->look_cpu)),
-                            id, "calloc");
-        w->look_resp = need(calloc(num_active, sizeof(*w->look_resp)), id, "calloc");
-        w->look_gen  = need(calloc(num_active, sizeof(*w->look_gen)), id, "calloc");
-        w->quiet     = need(calloc(num_active, sizeof(*w->quiet)), id, "calloc");
+    if (c->skew_looks > 0) {
+        w->look_cpu  = need(malloc((size_t)c->num_active * c->skew_looks * sizeof(*w->look_cpu)),
+                            c->id, "calloc");
+        w->look_resp = need(calloc(c->num_active, sizeof(*w->look_resp)), c->id, "calloc");
+        w->look_gen  = need(calloc(c->num_active, sizeof(*w->look_gen)), c->id, "calloc");
+        w->quiet     = need(calloc(c->num_active, sizeof(*w->quiet)), c->id, "calloc");
     }
 
-    if (ramp_p99_us || w->timeline || skew_looks > 0 || plan) {
+    if (c->ramp_p99_us || w->timeline || c->skew_looks > 0 || c->plan) {
         /* What main reads at the end of each step (CTL_SNAPSHOT), or of
            --skew's even window, or at each cut of --session-rate's timeline */
-        w->snap = need(calloc(1, sizeof(*w->snap)), id, "calloc");
+        w->snap = need(calloc(1, sizeof(*w->snap)), c->id, "calloc");
         if (w->stats.tpl_latency) {
-            w->snap->tpl_latency = need(calloc(num_templates, sizeof(latency_hist_t)),
-                                        id, "calloc");
-            w->snap->num_tpl_latency = num_templates;
+            w->snap->tpl_latency = need(calloc(c->num_templates, sizeof(latency_hist_t)),
+                                        c->id, "calloc");
+            w->snap->num_tpl_latency = c->num_templates;
         }
     }
 
-    if (ws_mode && ws_host) {
-        w->ws_upgrade_buf = need(malloc(1024), id, "malloc");
+    if (c->ws_mode && c->ws_host) {
+        w->ws_upgrade_buf = need(malloc(1024), c->id, "malloc");
         w->ws_upgrade_len = ws_build_upgrade_request(w->ws_upgrade_buf, 1024,
-                                                      ws_host, ws_port, ws_path);
+                                                      c->ws_host, c->ws_port, c->ws_path);
         /* pipeline_depth copies of the frame, to send any number of them at once */
         uint8_t single_frame[256];
-        const int frame_len = ws_build_frame(single_frame, ws_payload, ws_payload_len);
+        const int frame_len = ws_build_frame(single_frame, c->ws_payload, c->ws_payload_len);
         w->ws_frame_len = frame_len;
-        w->ws_pipeline_len = frame_len * pipeline_depth;
-        w->ws_frame_buf = need(malloc(w->ws_pipeline_len), id, "malloc");
-        for (int i = 0; i < pipeline_depth; i++)
+        w->ws_pipeline_len = frame_len * c->pipeline_depth;
+        w->ws_frame_buf = need(malloc(w->ws_pipeline_len), c->id, "malloc");
+        for (int i = 0; i < c->pipeline_depth; i++)
             memcpy(w->ws_frame_buf + i * frame_len, single_frame, frame_len);
     }
 
@@ -707,12 +690,12 @@ void worker_init(worker_t *w, const int id,
     };
     int ret = io_uring_queue_init_params(RING_ENTRIES, &w->ring, &params);
     if (ret < 0) {
-        fprintf(stderr, "[w%d] io_uring_queue_init: %s\n", id, strerror(-ret));
+        fprintf(stderr, "[w%d] io_uring_queue_init: %s\n", c->id, strerror(-ret));
         exit(1);
     }
     w->buf_ring = io_uring_setup_buf_ring(&w->ring, BUF_RING_ENTRIES, BUFFER_RING_BGID, 0, &ret);
     if (!w->buf_ring) {
-        fprintf(stderr, "[w%d] setup_buf_ring: %s\n", id, strerror(-ret));
+        fprintf(stderr, "[w%d] setup_buf_ring: %s\n", c->id, strerror(-ret));
         exit(1);
     }
 
@@ -723,7 +706,7 @@ void worker_init(worker_t *w, const int id,
     w->buf_mask = (uint32_t)(BUF_RING_ENTRIES - 1);
     const size_t slab_size = (size_t)BUF_RING_ENTRIES * w->recv_buf_size;
     if (posix_memalign((void **)&w->buf_slab, 64, slab_size) != 0) {
-        fprintf(stderr, "[w%d] posix_memalign: out of memory\n", id);
+        fprintf(stderr, "[w%d] posix_memalign: out of memory\n", c->id);
         exit(1);
     }
     memset(w->buf_slab, 0, slab_size);
@@ -734,32 +717,32 @@ void worker_init(worker_t *w, const int id,
     }
     io_uring_buf_ring_advance(w->buf_ring, BUF_RING_ENTRIES);
 
-    w->conns = need(calloc(num_conns, sizeof(gc_conn_t)), id, "calloc");
-    for (int i = 0; i < num_conns; i++) {
+    w->conns = need(calloc(c->num_conns, sizeof(gc_conn_t)), c->id, "calloc");
+    for (int i = 0; i < c->num_conns; i++) {
         w->conns[i].fd = -1;
         w->conns[i].state = CONN_CLOSED;
     }
 
-    if (tls) {
+    if (c->tls) {
         w->ssl_ctx = tls_ctx_new();
         if (!w->ssl_ctx) {
-            fprintf(stderr, "[w%d] TLS setup failed\n", id);
+            fprintf(stderr, "[w%d] TLS setup failed\n", c->id);
             exit(1);
         }
     }
 
-    if (interval_ns) {
+    if (c->interval_ns) {
         /* Sends are timed by the loop's wait, so the wait has to end when it
            was asked to: the default 50 us timer slack would land in every
            paced request's latency. */
         prctl(PR_SET_TIMERSLACK, 1UL, 0, 0, 0);
-        w->pace_cap  = num_active + 64;
-        w->pace_heap = need(malloc((size_t)w->pace_cap * sizeof(*w->pace_heap)), id, "pace heap");
+        w->pace_cap  = c->num_active + 64;
+        w->pace_heap = need(malloc((size_t)w->pace_cap * sizeof(*w->pace_heap)), c->id, "pace heap");
     }
 
     /* --session-rate: connections open as sessions arrive, none now */
-    if (plan) {
-        sess_init(w, plan);
+    if (c->plan) {
+        sess_init(w, c->plan);
         return;
     }
 
@@ -769,12 +752,12 @@ void worker_init(worker_t *w, const int id,
        and the retries that follow cost seconds each; a million handshakes at
        once outlast any handshake timeout. --ramp-p99 starts only the first
        step's, and CTL_GROW the rest. */
-    if (connect_limit > 0 || w->conn_target < num_conns) {
+    if (c->connect_limit > 0 || w->conn_target < c->num_conns) {
         connect_fill(w);   /* --idle and --ramp-up start the rest at CTL_RAMP */
     } else {
-        for (int i = 0; i < num_conns; i++)
+        for (int i = 0; i < c->num_conns; i++)
             start_connect(w, i);
-        w->connect_next = num_conns;
+        w->connect_next = c->num_conns;
     }
 }
 

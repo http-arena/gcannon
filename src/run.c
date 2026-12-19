@@ -25,30 +25,8 @@ static void sigint_handler(int sig)
 static void *worker_thread(void *arg)
 {
     thread_ctx_t *ctx = arg;
-    const run_t *r = ctx->run;
-    const options_t *o = r->o;
-    const int i = ctx->worker.id, num_threads = o->num_threads;
-    worker_init(&ctx->worker, i, o->addrs, o->addr_span,
-                r->templates, r->num_templates, o->pipeline_depth,
-                ctx->num_conns, ctx->worker.conn_offset,
-                o->requests_per_conn, o->expected_status,
-                o->ws_mode, o->host, o->port, o->path,
-                (const uint8_t *)o->ws_message, (int)strlen(o->ws_message),
-                o->recv_buf_size,
-                o->cqe_latency, o->per_tpl_latency,
-                o->tls, o->tls_sni,
-                o->interval_ns, r->epoch_ns, o->num_connections,
-                o->connect_limit, ctx->conn_target, o->ramp.p99_us,
-                ctx->num_active, ctx->active_offset, o->num_active,
-                ctx->ramp_floor, (uint64_t)o->ramp_up_sec * 1000000000ULL * o->ramp_up_set,
-                (i + 0.5) / num_threads,
-                o->slot_ns, r->epoch_ns + (uint64_t)(o->slot_ns * (i / (double)num_threads)),
-                o->ramp.p99_us && o->interval_ns > 0,
-                o->skew_on ? SKEW_LOOKS : 0,
-                o->skew_cost ? o->skew_active : 0, o->skew_cost ? o->num_connections : 0,
-                o->seed, o->seed_set, o->no_catch_up,
-                o->sess_on ? &o->sess_plan : NULL, &g_running);
-    if (o->sess_on)
+    worker_init(&ctx->worker, &ctx->cfg);
+    if (ctx->cfg.plan)
         session_loop(&ctx->worker);
     else
         worker_loop(&ctx->worker);
@@ -162,21 +140,46 @@ void run_start(run_t *r, const options_t *o, request_tpl_t *templates, const int
     clock_gettime(CLOCK_MONOTONIC, &epoch_ts);
     r->epoch_ns = (uint64_t)epoch_ts.tv_sec * 1000000000ULL + (uint64_t)epoch_ts.tv_nsec;
 
+    /* Each thread's share of the connections, -c split as evenly as it goes */
     int conn_offset = 0, active_offset = 0;
     for (int i = 0; i < num_threads; i++) {
+        const int conns = thread_share(o->num_connections, num_threads, i);
+        const int active = thread_share(o->num_active, num_threads, i);
+        const int ramp_floor = o->ramp_up_set ? thread_share(o->floor_conns, num_threads, i)
+                                              : active;
         thread_ctx_t *ctx = &r->ctxs[i];
-        ctx->run                = r;
-        ctx->worker.id          = i;
-        ctx->worker.conn_offset = conn_offset;
-        ctx->num_conns          = thread_share(o->num_connections, num_threads, i);
-        ctx->num_active         = thread_share(o->num_active, num_threads, i);
-        ctx->active_offset      = active_offset;
-        ctx->ramp_floor         = o->ramp_up_set ? thread_share(o->floor_conns, num_threads, i)
-                                                 : ctx->num_active;
-        ctx->conn_target        = o->ramp.p99_us ? thread_share(o->ramp.start, num_threads, i)
-                                                 : ctx->ramp_floor;
-        active_offset += ctx->num_active;
-        conn_offset += ctx->num_conns;
+        ctx->cfg = (worker_cfg_t){
+            .id = i, .addrs = o->addrs, .num_addrs = o->addr_span,
+            .templates = templates, .num_templates = num_templates,
+            .pipeline_depth = o->pipeline_depth,
+            .num_conns = conns, .conn_offset = conn_offset,
+            .requests_per_conn = o->requests_per_conn, .expected_status = o->expected_status,
+            .ws_mode = o->ws_mode, .ws_host = o->host, .ws_port = o->port, .ws_path = o->path,
+            .ws_payload = (const uint8_t *)o->ws_message,
+            .ws_payload_len = (int)strlen(o->ws_message),
+            .recv_buf_size = o->recv_buf_size,
+            .cqe_latency = o->cqe_latency, .per_tpl_latency = o->per_tpl_latency,
+            .tls = o->tls, .tls_sni = o->tls_sni,
+            .interval_ns = o->interval_ns, .epoch_ns = r->epoch_ns,
+            .total_conns = o->num_connections, .connect_limit = o->connect_limit,
+            .conn_target = o->ramp.p99_us ? thread_share(o->ramp.start, num_threads, i)
+                                          : ramp_floor,
+            .ramp_p99_us = o->ramp.p99_us,
+            .num_active = active, .active_offset = active_offset,
+            .total_active = o->num_active, .ramp_floor = ramp_floor,
+            .ramp_up_ns = (uint64_t)o->ramp_up_sec * 1000000000ULL * o->ramp_up_set,
+            .ramp_frac = (i + 0.5) / num_threads,
+            .slot_ns = o->slot_ns,
+            .slot_base_ns = r->epoch_ns + (uint64_t)(o->slot_ns * (i / (double)num_threads)),
+            .spread_slots = o->ramp.p99_us && o->interval_ns > 0,
+            .skew_looks = o->skew_on ? SKEW_LOOKS : 0,
+            .cost_heavy = o->skew_cost ? o->skew_active : 0,
+            .cost_total = o->skew_cost ? o->num_connections : 0,
+            .seed = o->seed, .seed_set = o->seed_set, .no_catch_up = o->no_catch_up,
+            .plan = o->sess_on ? &o->sess_plan : NULL, .running = &g_running,
+        };
+        conn_offset += conns;
+        active_offset += active;
         pthread_create(&ctx->thread, NULL, worker_thread, ctx);
     }
 

@@ -14,18 +14,11 @@
    included, stops with it */
 extern volatile int g_running;
 
-struct run;
-
-/* A worker thread and its share of the connections */
+/* A worker thread, and what its worker is set up from */
 typedef struct thread_ctx {
-    worker_t          worker;
-    pthread_t         thread;
-    const struct run *run;
-    int               num_conns;
-    int               num_active;     /* --idle: the rest of num_conns are idle */
-    int               active_offset;
-    int               ramp_floor;     /* --ramp-up: active connections opened first */
-    int               conn_target;    /* --ramp-p99: the first step's share */
+    worker_t     worker;
+    pthread_t    thread;
+    worker_cfg_t cfg;
 } thread_ctx_t;
 
 /* A run: what it was set up from, its workers, and what it measured */

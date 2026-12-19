@@ -281,26 +281,41 @@ typedef struct worker {
                                                     to worker_init's memset */
 } worker_t;
 
-/* Initialize worker (must be called from worker thread for SINGLE_ISSUER) */
-void worker_init(worker_t *w, int id,
-                 const struct sockaddr_in *addrs, int num_addrs,
-                 request_tpl_t *templates, int num_templates, int pipeline_depth,
-                 int num_conns, int conn_offset, int requests_per_conn,
-                 int expected_status, int ws_mode,
-                 const char *ws_host, int ws_port, const char *ws_path,
-                 const uint8_t *ws_payload, int ws_payload_len,
-                 int recv_buf_size,
-                 int cqe_latency, int per_tpl_latency,
-                 int tls, const char *tls_sni,
-                 uint64_t interval_ns, uint64_t epoch_ns, int total_conns,
-                 int connect_limit, int conn_target, uint64_t ramp_p99_us,
-                 int num_active, int active_offset, int total_active,
-                 int ramp_floor, uint64_t ramp_up_ns, double ramp_frac,
-                 uint64_t slot_ns, uint64_t slot_base_ns, int spread_slots,
-                 int skew_looks, int cost_heavy, int cost_total,
-                 uint64_t seed, int seed_set, int no_catch_up,
-                 const sess_plan_t *plan,
-                 volatile int *running);
+/* What worker_init sets a worker up from: the run's settings, which every
+   worker shares, and the worker's own share of the connections. worker_t
+   keeps them under the same names. */
+typedef struct worker_cfg {
+    int                       id;
+    const struct sockaddr_in *addrs;
+    int                       num_addrs;
+    request_tpl_t            *templates;
+    int                       num_templates, pipeline_depth;
+    int                       num_conns, conn_offset, requests_per_conn;
+    int                       expected_status, ws_mode;
+    const char               *ws_host;
+    int                       ws_port;
+    const char               *ws_path;
+    const uint8_t            *ws_payload;
+    int                       ws_payload_len;
+    int                       recv_buf_size, cqe_latency, per_tpl_latency;
+    int                       tls;
+    const char               *tls_sni;
+    uint64_t                  interval_ns, epoch_ns;
+    int                       total_conns, connect_limit, conn_target;
+    uint64_t                  ramp_p99_us;
+    int                       num_active, active_offset, total_active, ramp_floor;
+    uint64_t                  ramp_up_ns;
+    double                    ramp_frac;
+    uint64_t                  slot_ns, slot_base_ns;
+    int                       spread_slots, skew_looks, cost_heavy, cost_total;
+    uint64_t                  seed;
+    int                       seed_set, no_catch_up;
+    const sess_plan_t        *plan;
+    volatile int             *running;
+} worker_cfg_t;
+
+/* Set up a worker, from its own thread (the ring is SINGLE_ISSUER) */
+void worker_init(worker_t *w, const worker_cfg_t *c);
 
 /* Main event loop — blocks until *running == 0 */
 void worker_loop(worker_t *w);
