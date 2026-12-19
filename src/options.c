@@ -464,8 +464,7 @@ static int check_sessions(options_t *o)
     total = run = 0;
     for (int i = 0; i < p->num_think; i++) total += think[i].weight;
     for (int i = 0; i < p->num_think; i++) think[i].cum = (run += think[i].weight) / total;
-    p->window_sec = o->duration_sec;
-    p->p99_us     = o->ramp.p99_us;
+    p->p99_us = o->ramp.p99_us;
     o->ramp.p99_us = 0;        /* the threshold is the plan's: no --ramp-p99 ramp */
     o->per_tpl_latency = 1;    /* the step table gives each template's p99 */
     return 0;

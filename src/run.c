@@ -170,6 +170,7 @@ void run_start(run_t *r, const options_t *o, request_tpl_t *templates, const int
             .cost_total = o->skew_cost ? o->num_connections : 0,
             .seed = o->seed, .seed_set = o->seed_set, .no_catch_up = o->no_catch_up,
             .sess_plan = o->sess_on ? &o->sess_plan : NULL, .running = &g_running,
+            .window_ns = o->sess_on ? (uint64_t)o->duration_sec * 1000000000ULL : 0,
         };
         conn_offset += conns;
         pthread_create(&ctx->thread, NULL, worker_thread, ctx);

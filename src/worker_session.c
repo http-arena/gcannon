@@ -61,7 +61,6 @@ static uint64_t draw_think(const sess_plan_t *p, uint64_t *s)
 void sess_init(worker_t *w)
 {
     const char *what = "session slots";
-    w->window_ns  = (uint64_t)w->sess_plan->window_sec * 1000000000ULL;
     w->sess       = need(calloc(w->num_conns, sizeof(*w->sess)), w->id, what);
     w->sess_free  = need(malloc((size_t)w->num_conns * sizeof(*w->sess_free)), w->id, what);
     w->sess_stats = need(calloc(1, sizeof(*w->sess_stats)), w->id, what);

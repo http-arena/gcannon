@@ -25,7 +25,6 @@ typedef struct sess_think {
 typedef struct sess_plan {
     const int             *rates;        /* new sessions a second, one step each */
     int                    num_rates;
-    int                    window_sec;   /* -d */
     uint64_t               p99_us;       /* --ramp-p99, 0 = no threshold */
     const sess_requests_t *req;
     int                    num_req;

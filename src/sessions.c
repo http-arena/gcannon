@@ -84,9 +84,9 @@ void sess_print_plan(const run_t *r)
         printf("%s%d", i ? ", " : "", p->rates[i]);
     if (o->settle_sec > 0)
         printf(" new a second, each step %ds to settle, then a %ds window\n",
-               o->settle_sec, p->window_sec);
+               o->settle_sec, o->duration_sec);
     else
-        printf(" new a second, each step a %ds window\n", p->window_sec);
+        printf(" new a second, each step a %ds window\n", o->duration_sec);
     printf("             requests %s; think %s; mix %s\n", o->sess_requests,
            o->sess_think ? o->sess_think : "0", o->sess_mix ? o->sess_mix : "even");
     if (p->p99_us) {
@@ -197,7 +197,7 @@ void sess_print_json(const run_t *run)
     for (int i = 0; i < p->num_rates; i++)
         printf("%s%d", i ? ", " : "", p->rates[i]);
     printf("], \"settle_sec\": %d, \"window_sec\": %d,\n    \"requests\": [",
-           run->o->settle_sec, p->window_sec);
+           run->o->settle_sec, run->o->duration_sec);
     for (int i = 0; i < p->num_req; i++)
         printf("%s{\"lo\": %d, \"hi\": %d, \"weight\": %g}", i ? ", " : "",
                p->req[i].lo, p->req[i].hi, p->req[i].weight);
@@ -458,7 +458,7 @@ static worker_stats_t *sess_steps(sess_run_t *r)
             struct timespec opened;
             clock_gettime(CLOCK_MONOTONIC, &opened);
             fprintf(stderr, "gcannon: step %d window open, %d sessions/s\n", r->step, rate);
-            if (sess_wait(r, ms_since(&r->t0) + p->window_sec * 1000L) < 0)
+            if (sess_wait(r, ms_since(&r->t0) + r->o->duration_sec * 1000L) < 0)
                 goto out;   /* a window cut short says nothing */
             if (sess_cut(r) < 0)   /* ...and closes when the last worker has copied out */
                 goto out;
