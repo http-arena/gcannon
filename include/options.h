@@ -66,9 +66,13 @@ typedef struct options {
         ramp_tries_set, skew_settle_set;
 } options_t;
 
+/* "Error: ", the message and a newline on stderr: a refusal. Returns -1. */
+__attribute__((format(printf, 1, 2)))
+int refuse(const char *fmt, ...);
+
 /* The command line into o, checked as far as it can be before the target is
-   resolved. -1 to go on, or else the exit code: --version, usage or a
-   refusal, which it has printed. */
+   resolved. 0, or -1 on a refusal or the usage, which it has printed;
+   --version prints the version and exits. */
 int options_parse(options_t *o, int argc, char **argv);
 
 /* The URL into host, port, path and address, and whether this kernel can do

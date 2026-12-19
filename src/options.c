@@ -4,6 +4,7 @@
 #include <errno.h>
 #include <limits.h>
 #include <netdb.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -13,6 +14,17 @@
 #include "options.h"
 #include "constants.h"
 #include "ktls.h"
+
+int refuse(const char *fmt, ...)
+{
+    va_list ap;
+    va_start(ap, fmt);
+    fputs("Error: ", stderr);
+    vfprintf(stderr, fmt, ap);
+    va_end(ap);
+    fputc('\n', stderr);
+    return -1;
+}
 
 /* A duration in seconds: "30", "30s" or "2m" */
 static int parse_duration(const char *s)
@@ -227,7 +239,7 @@ static int mix_item(void *out, const int k, char *text)
     return parse_weight(text, &((double *)out)[k]);
 }
 
-/* -1 to go on, or the exit code */
+/* 0, or -1 on a refusal or the usage, which it has printed */
 static int parse_args(options_t *o, const int argc, char **argv)
 {
     for (int i = 1; i < argc; i++) {
@@ -254,10 +266,8 @@ static int parse_args(options_t *o, const int argc, char **argv)
             char *end = NULL;
             errno = 0;
             const unsigned long long n = isdigit((unsigned char)v[0]) ? strtoull(v, &end, 10) : 0;
-            if (!isdigit((unsigned char)v[0]) || !end || *end || errno == ERANGE) {
-                fprintf(stderr, "Error: --seed takes an unsigned 64-bit integer (got '%s')\n", v);
-                return 1;
-            }
+            if (!isdigit((unsigned char)v[0]) || !end || *end || errno == ERANGE)
+                return refuse("--seed takes an unsigned 64-bit integer (got '%s')", v);
             o->seed = (uint64_t)n;
             o->seed_set = 1;
         } else if (strcmp(argv[i], "--ws") == 0) {
@@ -277,10 +287,8 @@ static int parse_args(options_t *o, const int argc, char **argv)
             o->no_catch_up = 1;
         } else if (strcmp(argv[i], "--rate") == 0 && i + 1 < argc) {
             o->rate = atof(argv[++i]);
-            if (o->rate <= 0) {
-                fprintf(stderr, "Error: --rate must be a positive number of requests/s\n");
-                return 1;
-            }
+            if (o->rate <= 0)
+                return refuse("--rate must be a positive number of requests/s");
         } else if (strcmp(argv[i], "--addr-span") == 0 && i + 1 < argc) {
             o->addr_span = atoi(argv[++i]);
         } else if (strcmp(argv[i], "--connect-limit") == 0 && i + 1 < argc) {
@@ -300,65 +308,51 @@ static int parse_args(options_t *o, const int argc, char **argv)
         } else if (strcmp(argv[i], "--settle") == 0 && i + 1 < argc) {
             o->settle_sec = parse_duration(argv[++i]);
         } else if (strcmp(argv[i], "--ramp-p99") == 0 && i + 1 < argc) {
-            if (parse_latency(argv[++i], &o->ramp.p99_us) < 0) {
-                fprintf(stderr, "Error: --ramp-p99 takes a latency with its unit, "
-                                "like 5ms, 500us or 1.5s (got '%s')\n", argv[i]);
-                return 1;
-            }
+            if (parse_latency(argv[++i], &o->ramp.p99_us) < 0)
+                return refuse("--ramp-p99 takes a latency with its unit, "
+                              "like 5ms, 500us or 1.5s (got '%s')", argv[i]);
         } else if (strcmp(argv[i], "--ramp") == 0 && i + 1 < argc) {
             o->ramp.start = atoi(argv[++i]);
             o->ramp_start_set = 1;
         } else if (strcmp(argv[i], "--ramp-step") == 0 && i + 1 < argc) {
-            if (parse_ramp_step(argv[++i], &o->ramp.factor, &o->ramp.increment) < 0) {
-                fprintf(stderr, "Error: --ramp-step takes x<factor> above 1 or "
-                                "+<connections> (got '%s')\n", argv[i]);
-                return 1;
-            }
+            if (parse_ramp_step(argv[++i], &o->ramp.factor, &o->ramp.increment) < 0)
+                return refuse("--ramp-step takes x<factor> above 1 or "
+                              "+<connections> (got '%s')", argv[i]);
             o->ramp_step_set = 1;
         } else if (strcmp(argv[i], "--ramp-tries") == 0 && i + 1 < argc) {
             char *end;
             errno = 0;
             const long v = strtol(argv[++i], &end, 10);
-            if (end == argv[i] || *end != '\0' || errno || v < 1 || v > 10) {
-                fprintf(stderr, "Error: --ramp-tries takes a number of windows from 1 to 10 "
-                                "(got '%s')\n", argv[i]);
-                return 1;
-            }
+            if (end == argv[i] || *end != '\0' || errno || v < 1 || v > 10)
+                return refuse("--ramp-tries takes a number of windows from 1 to 10 "
+                              "(got '%s')", argv[i]);
             o->ramp.tries = (int)v;
             o->ramp_tries_set = 1;
         } else if (strcmp(argv[i], "--skew") == 0 && i + 1 < argc) {
-            if (parse_skew(argv[++i], &o->skew_pct) < 0) {
-                fprintf(stderr, "Error: --skew takes a share of the server's CPUs, above 0 "
-                                "and below 100%%, like 50%% (got '%s')\n", argv[i]);
-                return 1;
-            }
+            if (parse_skew(argv[++i], &o->skew_pct) < 0)
+                return refuse("--skew takes a share of the server's CPUs, above 0 "
+                              "and below 100%%, like 50%% (got '%s')", argv[i]);
         } else if (strcmp(argv[i], "--skew-keep") == 0 && i + 1 < argc) {
-            if (parse_count(argv[++i], SKEW_CPUS, &o->skew_keep) < 0) {
-                fprintf(stderr, "Error: --skew-keep takes a number of the server's CPUs, "
-                                "1 or more (got '%s')\n", argv[i]);
-                return 1;
-            }
+            if (parse_count(argv[++i], SKEW_CPUS, &o->skew_keep) < 0)
+                return refuse("--skew-keep takes a number of the server's CPUs, "
+                              "1 or more (got '%s')", argv[i]);
         } else if (strcmp(argv[i], "--skew-active") == 0 && i + 1 < argc) {
-            if (parse_count(argv[++i], INT_MAX, &o->skew_active) < 0) {
-                fprintf(stderr, "Error: --skew-active takes a number of connections, "
-                                "1 or more (got '%s')\n", argv[i]);
-                return 1;
-            }
+            if (parse_count(argv[++i], INT_MAX, &o->skew_active) < 0)
+                return refuse("--skew-active takes a number of connections, "
+                              "1 or more (got '%s')", argv[i]);
         } else if (strcmp(argv[i], "--skew-settle") == 0 && i + 1 < argc) {
             o->skew_settle_sec = parse_duration(argv[++i]);
             o->skew_settle_set = 1;
         } else if (strcmp(argv[i], "--skew-cpus") == 0 && i + 1 < argc) {
-            if (parse_cpu_list(argv[++i], o->skew_mask) < 0) {
-                fprintf(stderr, "Error: --skew-cpus takes the server's CPUs as a list like "
-                                "0-31,64-95 (got '%s')\n", argv[i]);
-                return 1;
-            }
+            if (parse_cpu_list(argv[++i], o->skew_mask) < 0)
+                return refuse("--skew-cpus takes the server's CPUs as a list like "
+                              "0-31,64-95 (got '%s')", argv[i]);
             o->skew_cpus = argv[i];
         } else if (strcmp(argv[i], "--skew-cost") == 0) {
             o->skew_cost = 1;
         } else if (strcmp(argv[i], "--version") == 0) {
             printf("gcannon %s\n", GCANNON_VERSION);
-            return 0;
+            exit(0);
         } else {
             fprintf(stderr, "Usage: gcannon <url> -c <conns> -t <threads> "
                             "-d <duration> [-p <pipeline>] [-r <req/conn>] "
@@ -373,18 +367,16 @@ static int parse_args(options_t *o, const int argc, char **argv)
                             "[--session-rate <r1,r2,...> --session-requests <n|lo-hi:w,...> "
                             "[--session-think <dur|dur:w,...>] [--session-mix <w1,w2,...>]] "
                             "[--version]\n");
-            return 1;
+            return -1;
         }
     }
-    return -1;
+    return 0;
 }
 
 static int check_counts(const options_t *o)
 {
-    if (o->raw_files && o->raw_dir) {
-        fprintf(stderr, "Error: --raw and --raw-dir cannot be combined\n");
-        return -1;
-    }
+    if (o->raw_files && o->raw_dir)
+        return refuse("--raw and --raw-dir cannot be combined");
     if (!o->url && !o->raw_files && !o->raw_dir) {
         fprintf(stderr, "Usage: gcannon <url> -c <conns> -t <threads> "
                         "-d <duration> [-p <pipeline>] [-r <req/conn>] "
@@ -394,35 +386,23 @@ static int check_counts(const options_t *o)
 
     /* Counts first, before anything derives from them: num_threads is a
        divisor, and -t 0 would be a SIGFPE */
-    if (o->num_threads < 1) {
-        fprintf(stderr, "Error: -t must be at least 1 (got %d)\n", o->num_threads);
-        return -1;
-    }
-    if (o->num_connections < 1) {
-        fprintf(stderr, "Error: -c must be at least 1 (got %d)\n", o->num_connections);
-        return -1;
-    }
-    if (o->pipeline_depth < 1) {
-        fprintf(stderr, "Error: -p must be at least 1 (got %d)\n", o->pipeline_depth);
-        return -1;
-    }
-    if (o->duration_sec < 1) {
-        fprintf(stderr, "Error: -d must be at least 1 second (got %d)\n", o->duration_sec);
-        return -1;
-    }
-    if (o->requests_per_conn < 0) {
-        fprintf(stderr, "Error: -r must not be negative (got %d)\n", o->requests_per_conn);
-        return -1;
-    }
-    if (o->num_connections < o->num_threads) {
-        /* Threads past the remainder would get zero connections and spin in
-           the event loop doing nothing, quietly producing a slower run than
-           the flags suggest. */
-        fprintf(stderr, "Error: -c (%d) must be at least -t (%d); every thread "
-                        "needs at least one connection\n",
-                o->num_connections, o->num_threads);
-        return -1;
-    }
+    if (o->num_threads < 1)
+        return refuse("-t must be at least 1 (got %d)", o->num_threads);
+    if (o->num_connections < 1)
+        return refuse("-c must be at least 1 (got %d)", o->num_connections);
+    if (o->pipeline_depth < 1)
+        return refuse("-p must be at least 1 (got %d)", o->pipeline_depth);
+    if (o->duration_sec < 1)
+        return refuse("-d must be at least 1 second (got %d)", o->duration_sec);
+    if (o->requests_per_conn < 0)
+        return refuse("-r must not be negative (got %d)", o->requests_per_conn);
+    /* Threads past the remainder would get zero connections and spin in the
+       event loop doing nothing, quietly producing a slower run than the flags
+       suggest. */
+    if (o->num_connections < o->num_threads)
+        return refuse("-c (%d) must be at least -t (%d); every thread "
+                      "needs at least one connection",
+                      o->num_connections, o->num_threads);
     return 0;
 }
 
@@ -434,17 +414,13 @@ static int check_counts(const options_t *o)
 static int check_sessions(options_t *o)
 {
     o->sess_on = o->sess_rates != NULL;
-    if (!o->sess_on && (o->sess_requests || o->sess_think || o->sess_mix)) {
-        fprintf(stderr, "Error: %s needs --session-rate\n",
-                o->sess_requests ? "--session-requests" : o->sess_think ? "--session-think"
-                                                                        : "--session-mix");
-        return -1;
-    }
-    if (o->ramp.p99_us >= TIER2_MAX_US) {
-        fprintf(stderr, "Error: --ramp-p99 must be under %ds, the top of the "
-                        "latency histogram\n", TIER2_MAX_US / 1000000);
-        return -1;
-    }
+    if (!o->sess_on && (o->sess_requests || o->sess_think || o->sess_mix))
+        return refuse("%s needs --session-rate",
+                      o->sess_requests ? "--session-requests" : o->sess_think ? "--session-think"
+                      : "--session-mix");
+    if (o->ramp.p99_us >= TIER2_MAX_US)
+        return refuse("--ramp-p99 must be under %ds, the top of the "
+                      "latency histogram", TIER2_MAX_US / 1000000);
     if (!o->sess_on)
         return 0;
 
@@ -454,20 +430,14 @@ static int check_sessions(options_t *o)
                       : o->skew_keep > 0 ? "--skew-keep"
                       : o->connect_limit_set ? "--connect-limit"
                       : o->warmup_max_set ? "--warmup-max" : NULL;
-    if (other) {
-        fprintf(stderr, "Error: --session-rate cannot be combined with %s\n", other);
-        return -1;
-    }
-    if (o->pipeline_depth != 1) {
-        fprintf(stderr, "Error: --session-rate needs -p 1 (got -p %d): a session has one "
-                        "request in flight at a time\n", o->pipeline_depth);
-        return -1;
-    }
-    if (!o->sess_requests) {
-        fprintf(stderr, "Error: --session-rate needs --session-requests, the requests each "
-                        "session sends\n");
-        return -1;
-    }
+    if (other)
+        return refuse("--session-rate cannot be combined with %s", other);
+    if (o->pipeline_depth != 1)
+        return refuse("--session-rate needs -p 1 (got -p %d): a session has one "
+                      "request in flight at a time", o->pipeline_depth);
+    if (!o->sess_requests)
+        return refuse("--session-rate needs --session-requests, the requests each "
+                      "session sends");
     sess_plan_t *p = &o->sess_plan;
     int *rates = calloc(count_items(o->sess_rates), sizeof(*rates));
     sess_requests_t *req = calloc(count_items(o->sess_requests), sizeof(*req));
@@ -475,29 +445,21 @@ static int check_sessions(options_t *o)
     p->rates = rates;
     p->req = req;
     p->think = think;
-    if (!rates || !req || !think) {
-        fprintf(stderr, "Error: out of memory\n");
-        return -1;
-    }
-    if ((p->num_rates = parse_list(o->sess_rates, rate_item, rates)) < 0) {
-        fprintf(stderr, "Error: --session-rate takes new sessions a second for each step, "
-                        "comma-separated, like 640,1590,2540 (got '%s')\n", o->sess_rates);
-        return -1;
-    }
-    if ((p->num_req = parse_list(o->sess_requests, requests_item, req)) < 0) {
-        fprintf(stderr, "Error: --session-requests takes counts and ranges with weights, "
-                        "like 1-9:20,25:15,26-99:25 (got '%s')\n", o->sess_requests);
-        return -1;
-    }
+    if (!rates || !req || !think)
+        return refuse("out of memory");
+    if ((p->num_rates = parse_list(o->sess_rates, rate_item, rates)) < 0)
+        return refuse("--session-rate takes new sessions a second for each step, "
+                      "comma-separated, like 640,1590,2540 (got '%s')", o->sess_rates);
+    if ((p->num_req = parse_list(o->sess_requests, requests_item, req)) < 0)
+        return refuse("--session-requests takes counts and ranges with weights, "
+                      "like 1-9:20,25:15,26-99:25 (got '%s')", o->sess_requests);
     if (!o->sess_think) {
         think[0] = (sess_think_t){ .mean_ns = 0, .weight = 1 };
         p->num_think = 1;
-    } else if ((p->num_think = parse_list(o->sess_think, think_item, think)) < 0) {
-        fprintf(stderr, "Error: --session-think takes a mean time with its unit, like 250ms, "
-                        "or 0, or several with weights, like 10ms:50,2s:50 (got '%s')\n",
-                o->sess_think);
-        return -1;
-    }
+    } else if ((p->num_think = parse_list(o->sess_think, think_item, think)) < 0)
+        return refuse("--session-think takes a mean time with its unit, like 250ms, "
+                      "or 0, or several with weights, like 10ms:50,2s:50 (got '%s')",
+                      o->sess_think);
     /* Each list's running shares, which the workers draw from */
     double total = 0, run = 0;
     for (int i = 0; i < p->num_req; i++) total += req[i].weight;
@@ -521,37 +483,23 @@ static int check_pace(const options_t *o)
     /* --rate paces requests one at a time per connection: a pipeline would
        send several on one schedule slot, and a per-connection quota would end
        a connection's schedule early. */
-    if (o->rate > 0 && o->pipeline_depth != 1) {
-        fprintf(stderr, "Error: --rate needs -p 1 (got -p %d)\n", o->pipeline_depth);
-        return -1;
-    }
-    if (o->rate > 0 && o->requests_per_conn > 0) {
-        fprintf(stderr, "Error: --rate cannot be combined with -r\n");
-        return -1;
-    }
+    if (o->rate > 0 && o->pipeline_depth != 1)
+        return refuse("--rate needs -p 1 (got -p %d)", o->pipeline_depth);
+    if (o->rate > 0 && o->requests_per_conn > 0)
+        return refuse("--rate cannot be combined with -r");
     /* --no-catch-up changes how a connection's own schedule goes on after a late
        answer */
-    if (o->no_catch_up && o->rate <= 0) {
-        fprintf(stderr, "Error: --no-catch-up needs --rate\n");
-        return -1;
-    }
-    if (o->addr_span < 1 || o->addr_span > 65536) {
-        fprintf(stderr, "Error: --addr-span must be 1..65536 (got %d)\n", o->addr_span);
-        return -1;
-    }
-    if (o->connect_limit < 0) {
-        fprintf(stderr, "Error: --connect-limit must not be negative (got %d)\n",
-                o->connect_limit);
-        return -1;
-    }
-    if (o->warmup_max_sec < 1) {
-        fprintf(stderr, "Error: --warmup-max must be at least 1 second\n");
-        return -1;
-    }
-    if (o->settle_sec < 0) {
-        fprintf(stderr, "Error: --settle must not be negative (got %d)\n", o->settle_sec);
-        return -1;
-    }
+    if (o->no_catch_up && o->rate <= 0)
+        return refuse("--no-catch-up needs --rate");
+    if (o->addr_span < 1 || o->addr_span > 65536)
+        return refuse("--addr-span must be 1..65536 (got %d)", o->addr_span);
+    if (o->connect_limit < 0)
+        return refuse("--connect-limit must not be negative (got %d)",
+                      o->connect_limit);
+    if (o->warmup_max_sec < 1)
+        return refuse("--warmup-max must be at least 1 second");
+    if (o->settle_sec < 0)
+        return refuse("--settle must not be negative (got %d)", o->settle_sec);
     return 0;
 }
 
@@ -563,33 +511,23 @@ static int check_pace(const options_t *o)
 static int check_ramp(options_t *o)
 {
     ramp_plan_t *r = &o->ramp;
-    if (!r->p99_us && o->ramp_start_set) {
-        fprintf(stderr, "Error: --ramp needs --ramp-p99\n");
-        return -1;
-    }
-    if (!r->p99_us && o->ramp_step_set) {
-        fprintf(stderr, "Error: --ramp-step needs --ramp-p99\n");
-        return -1;
-    }
-    if (!r->p99_us && o->ramp_tries_set && !o->sess_on) {
-        fprintf(stderr, "Error: --ramp-tries needs --ramp-p99\n");
-        return -1;
-    }
+    if (!r->p99_us && o->ramp_start_set)
+        return refuse("--ramp needs --ramp-p99");
+    if (!r->p99_us && o->ramp_step_set)
+        return refuse("--ramp-step needs --ramp-p99");
+    if (!r->p99_us && o->ramp_tries_set && !o->sess_on)
+        return refuse("--ramp-tries needs --ramp-p99");
     if (!r->p99_us)
         return 0;
     if (!o->ramp_start_set)
         r->start = o->num_threads;
-    if (r->start < o->num_threads) {
-        fprintf(stderr, "Error: --ramp (%d) must be at least -t (%d); every "
-                        "thread needs at least one connection\n",
-                r->start, o->num_threads);
-        return -1;
-    }
-    if (r->start > o->num_connections) {
-        fprintf(stderr, "Error: --ramp (%d) must not be above -c (%d), where "
-                        "the ramp stops\n", r->start, o->num_connections);
-        return -1;
-    }
+    if (r->start < o->num_threads)
+        return refuse("--ramp (%d) must be at least -t (%d); every "
+                      "thread needs at least one connection",
+                      r->start, o->num_threads);
+    if (r->start > o->num_connections)
+        return refuse("--ramp (%d) must not be above -c (%d), where "
+                      "the ramp stops", r->start, o->num_connections);
     r->ceiling         = o->num_connections;
     r->window_sec      = o->duration_sec;
     r->settle_sec      = o->settle_sec;
@@ -603,29 +541,21 @@ static int check_ramp(options_t *o)
    keeps it, so that it stays with the server thread it was placed on */
 static int check_skew(options_t *o)
 {
-    if (o->skew_pct > 0 && o->skew_keep > 0) {
-        fprintf(stderr, "Error: --skew and --skew-keep cannot be combined: one quiets a share "
-                        "of the server's CPUs, the other keeps a number of them\n");
-        return -1;
-    }
+    if (o->skew_pct > 0 && o->skew_keep > 0)
+        return refuse("--skew and --skew-keep cannot be combined: one quiets a share "
+                      "of the server's CPUs, the other keeps a number of them");
     o->skew_on = o->skew_pct > 0 || o->skew_keep > 0;
     o->skew_flag = o->skew_keep > 0 ? "--skew-keep" : "--skew";
     const char *needs = o->skew_settle_set ? "--skew-settle" : o->skew_cpus ? "--skew-cpus"
                       : o->skew_active ? "--skew-active" : NULL;
-    if (needs && !o->skew_on) {
-        fprintf(stderr, "Error: %s needs --skew or --skew-keep\n", needs);
-        return -1;
-    }
-    if (o->skew_cost && !o->skew_active) {
-        fprintf(stderr, "Error: --skew-cost needs --skew-active, the connections that take "
-                        "the second request\n");
-        return -1;
-    }
-    if (o->skew_cost && o->rate <= 0) {
-        fprintf(stderr, "Error: --skew-cost needs --rate: in a closed loop every CPU of the "
-                        "server stays busy, and none is left to take work\n");
-        return -1;
-    }
+    if (needs && !o->skew_on)
+        return refuse("%s needs --skew or --skew-keep", needs);
+    if (o->skew_cost && !o->skew_active)
+        return refuse("--skew-cost needs --skew-active, the connections that take "
+                      "the second request");
+    if (o->skew_cost && o->rate <= 0)
+        return refuse("--skew-cost needs --rate: in a closed loop every CPU of the "
+                      "server stays busy, and none is left to take work");
     if (o->skew_cost)
         o->per_tpl_latency = 1;   /* the two requests are what it compares */
     if (!o->skew_on)
@@ -634,20 +564,14 @@ static int check_skew(options_t *o)
     const char *other = o->rate > 0 && !o->skew_cost ? "--rate"
                       : o->ramp.p99_us ? "--ramp-p99" : o->ws_mode ? "--ws"
                       : o->requests_per_conn > 0 ? "-r" : NULL;
-    if (other) {
-        fprintf(stderr, "Error: %s cannot be combined with %s\n", o->skew_flag, other);
-        return -1;
-    }
-    if (o->skew_active >= o->num_connections) {
-        fprintf(stderr, "Error: --skew-active (%d) must be below -c (%d)\n",
-                o->skew_active, o->num_connections);
-        return -1;
-    }
-    if (o->skew_settle_sec < 0) {
-        fprintf(stderr, "Error: --skew-settle must not be negative (got %d)\n",
-                o->skew_settle_sec);
-        return -1;
-    }
+    if (other)
+        return refuse("%s cannot be combined with %s", o->skew_flag, other);
+    if (o->skew_active >= o->num_connections)
+        return refuse("--skew-active (%d) must be below -c (%d)",
+                      o->skew_active, o->num_connections);
+    if (o->skew_settle_sec < 0)
+        return refuse("--skew-settle must not be negative (got %d)",
+                      o->skew_settle_sec);
     return 0;
 }
 
@@ -656,19 +580,15 @@ static int check_buffers(options_t *o)
     if (o->pipeline_depth > PIPELINE_DEPTH_MAX)
         o->pipeline_depth = PIPELINE_DEPTH_MAX;
 
-    if (o->recv_buf_size < 512) {
-        fprintf(stderr, "Error: --recv-buf must be at least 512\n");
-        return -1;
-    }
-    if (o->recv_buf_size > 4 * 1024 * 1024) {
-        /* Each worker pre-allocates BUF_RING_ENTRIES buffers of this size, so an
-           unbounded value (e.g. --recv-buf 1000000000) asks for hundreds of GB
-           per worker. Reject obviously-wrong sizes up front. */
-        fprintf(stderr, "Error: --recv-buf must be at most %d (each worker "
-                        "pre-allocates %d buffers of this size)\n",
-                        4 * 1024 * 1024, BUF_RING_ENTRIES);
-        return -1;
-    }
+    if (o->recv_buf_size < 512)
+        return refuse("--recv-buf must be at least 512");
+    /* Each worker pre-allocates BUF_RING_ENTRIES buffers of this size, so an
+       unbounded value (e.g. --recv-buf 1000000000) asks for hundreds of GB per
+       worker. Reject obviously-wrong sizes up front. */
+    if (o->recv_buf_size > 4 * 1024 * 1024)
+        return refuse("--recv-buf must be at most %d (each worker "
+                      "pre-allocates %d buffers of this size)",
+                      4 * 1024 * 1024, BUF_RING_ENTRIES);
     return 0;
 }
 
@@ -681,12 +601,9 @@ int options_parse(options_t *o, const int argc, char **argv)
         .skew_settle_sec = 10, .ws_message = "hello",
         .path = "/", .port = 80, .addr = { .sin_family = AF_INET },
     };
-    const int rc = parse_args(o, argc, argv);
-    if (rc >= 0)
-        return rc;
-    if (check_counts(o) < 0 || check_sessions(o) < 0 || check_pace(o) < 0 ||
-        check_ramp(o) < 0 || check_skew(o) < 0 || check_buffers(o) < 0)
-        return 1;
+    if (parse_args(o, argc, argv) < 0 || check_counts(o) < 0 || check_sessions(o) < 0 ||
+        check_pace(o) < 0 || check_ramp(o) < 0 || check_skew(o) < 0 || check_buffers(o) < 0)
+        return -1;
 
     /* --rate: each connection sends once per interval, so together they send
        at the rate asked for */
@@ -694,7 +611,7 @@ int options_parse(options_t *o, const int argc, char **argv)
         o->interval_ns = (uint64_t)((double)o->num_connections * 1e9 / o->rate);
         if (o->interval_ns == 0) o->interval_ns = 1;
     }
-    return -1;
+    return 0;
 }
 
 static int parse_url(const char *url, char *host, int host_sz,
@@ -708,8 +625,7 @@ static int parse_url(const char *url, char *host, int host_sz,
         hp = url + 8;
         *tls = 1;
     } else {
-        fprintf(stderr, "Error: only http:// and https:// URLs supported\n");
-        return -1;
+        return refuse("only http:// and https:// URLs supported");
     }
     const char *slash = strchr(hp, '/');
     const char *colon = strchr(hp, ':');
@@ -742,10 +658,8 @@ int options_resolve(const char *host, struct sockaddr_in *addr)
     if (inet_pton(AF_INET, host, &addr->sin_addr) == 1)
         return 0;
     struct hostent *he = gethostbyname(host);
-    if (!he) {
-        fprintf(stderr, "Error: cannot resolve host '%s'\n", host);
-        return -1;
-    }
+    if (!he)
+        return refuse("cannot resolve host '%s'", host);
     memcpy(&addr->sin_addr, he->h_addr_list[0], he->h_length);
     return 0;
 }
@@ -766,12 +680,10 @@ int options_target(options_t *o)
        then fail. */
     if (o->tls) {
         const int rc = ktls_probe();
-        if (rc < 0) {
-            fprintf(stderr, "Error: https:// needs kernel TLS, which this kernel "
-                            "refused (%s)%s\n", strerror(-rc),
-                    rc == -ENOENT ? " - is the tls module loaded?" : "");
-            return -1;
-        }
+        if (rc < 0)
+            return refuse("https:// needs kernel TLS, which this kernel "
+                          "refused (%s)%s", strerror(-rc),
+                          rc == -ENOENT ? " - is the tls module loaded?" : "");
         /* SNI carries host names only, never an address (RFC 6066) */
         struct in_addr ip;
         if (inet_pton(AF_INET, o->host, &ip) != 1)
@@ -817,12 +729,10 @@ int options_check_run(options_t *o, const int num_templates)
 {
     /* Each template's latency histogram is ~234 KB per thread, and past
        MAX_TRACKED_TEMPLATES nothing is reported per template anyway */
-    if (o->per_tpl_latency && num_templates > MAX_TRACKED_TEMPLATES) {
-        fprintf(stderr, "Error: per-template latency takes at most %d templates (got %d): "
-                        "each keeps a latency histogram of its own\n",
-                MAX_TRACKED_TEMPLATES, num_templates);
-        return -1;
-    }
+    if (o->per_tpl_latency && num_templates > MAX_TRACKED_TEMPLATES)
+        return refuse("per-template latency takes at most %d templates (got %d): "
+                      "each keeps a latency histogram of its own",
+                      MAX_TRACKED_TEMPLATES, num_templates);
 
     /* --session-rate: each session draws its template by --session-mix's
        weights (even without it), and each template's latency is reported */
@@ -833,22 +743,18 @@ int options_check_run(options_t *o, const int num_templates)
         double *cum = calloc(num_templates, sizeof(double));
         p->mix = mix;
         p->mix_cum = cum;
-        if (!mix || !cum) {
-            fprintf(stderr, "Error: out of memory\n");
-            return -1;
-        }
+        if (!mix || !cum)
+            return refuse("out of memory");
         int n = num_templates;
         if (!o->sess_mix) {
             for (int i = 0; i < n; i++)
                 mix[i] = 1;
         } else if ((n = parse_list(o->sess_mix, mix_item, mix)) < 0) {
-            fprintf(stderr, "Error: --session-mix takes a weight for each template, like "
-                            "80,15,4,1 (got '%s')\n", o->sess_mix);
-            return -1;
+            return refuse("--session-mix takes a weight for each template, like "
+                          "80,15,4,1 (got '%s')", o->sess_mix);
         } else if (n != num_templates) {
-            fprintf(stderr, "Error: --session-mix has %d weight%s for %d template%s\n",
-                    n, n == 1 ? "" : "s", num_templates, num_templates == 1 ? "" : "s");
-            return -1;
+            return refuse("--session-mix has %d weight%s for %d template%s",
+                          n, n == 1 ? "" : "s", num_templates, num_templates == 1 ? "" : "s");
         }
         double total = 0, run = 0;
         for (int i = 0; i < n; i++) total += mix[i];
@@ -856,32 +762,24 @@ int options_check_run(options_t *o, const int num_templates)
         p->num_mix = n;
     }
 
-    if (o->skew_cost && num_templates != 2) {
-        fprintf(stderr, "Error: --skew-cost takes two --raw templates: the request every "
-                        "connection sends, then the one --skew-active of them take (got %d)\n",
-                num_templates);
-        return -1;
-    }
+    if (o->skew_cost && num_templates != 2)
+        return refuse("--skew-cost takes two --raw templates: the request every "
+                      "connection sends, then the one --skew-active of them take (got %d)",
+                      num_templates);
 
     /* --skew reads which CPU answered each connection, which only means the
        server's CPU over loopback: the kernel takes a packet in on the CPU that
        sent it, unless Receive Packet Steering moves it */
     if (o->skew_on) {
         char mask[128];
-        if (o->tls) {
-            fprintf(stderr, "Error: %s takes http:// only\n", o->skew_flag);
-            return -1;
-        }
-        if (!is_local_address(&o->addr)) {
-            fprintf(stderr, "Error: %s needs the server on this host, reached over "
-                            "loopback; %s is not one of its addresses\n", o->skew_flag, o->host);
-            return -1;
-        }
-        if (lo_rps_on(mask, sizeof(mask))) {
-            fprintf(stderr, "Error: %s can't tell which CPU answers: Receive Packet "
-                            "Steering is on for lo (rps_cpus %s)\n", o->skew_flag, mask);
-            return -1;
-        }
+        if (o->tls)
+            return refuse("%s takes http:// only", o->skew_flag);
+        if (!is_local_address(&o->addr))
+            return refuse("%s needs the server on this host, reached over "
+                          "loopback; %s is not one of its addresses", o->skew_flag, o->host);
+        if (lo_rps_on(mask, sizeof(mask)))
+            return refuse("%s can't tell which CPU answers: Receive Packet "
+                          "Steering is on for lo (rps_cpus %s)", o->skew_flag, mask);
     }
 
     /* --addr-span: consecutive IPv4 addresses from the target's. One source
@@ -889,15 +787,11 @@ int options_check_run(options_t *o, const int num_templates)
        port; every 127.x.y.z is local, so a server listening on 0.0.0.0 takes
        a larger fleet spread over 127.0.0.1, .2, ... */
     const uint32_t base_ip = ntohl(o->addr.sin_addr.s_addr);
-    if ((uint64_t)base_ip + (uint64_t)(o->addr_span - 1) > 0xFFFFFFFFULL) {
-        fprintf(stderr, "Error: --addr-span %d runs past 255.255.255.255\n", o->addr_span);
-        return -1;
-    }
+    if ((uint64_t)base_ip + (uint64_t)(o->addr_span - 1) > 0xFFFFFFFFULL)
+        return refuse("--addr-span %d runs past 255.255.255.255", o->addr_span);
     o->addrs = calloc(o->addr_span, sizeof(*o->addrs));
-    if (!o->addrs) {
-        fprintf(stderr, "Error: out of memory\n");
-        return -1;
-    }
+    if (!o->addrs)
+        return refuse("out of memory");
     for (int i = 0; i < o->addr_span; i++) {
         o->addrs[i] = o->addr;
         o->addrs[i].sin_addr.s_addr = htonl(base_ip + (uint32_t)i);
