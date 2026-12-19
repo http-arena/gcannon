@@ -672,6 +672,22 @@ worker thread
   at the end: shutdown(SHUT_RD) wakes every pending recv, reap, close its connections
 ```
 
+The source, by what it does:
+
+| File | Holds |
+|---|---|
+| `src/main.c` | `main()`: parse, check, set up, run the mode, report |
+| `src/options.c` | every setting in one struct; parsing, usage, the refusals |
+| `src/templates.c` | `--raw` and `--raw-dir` files, placeholders, pipelines |
+| `src/run.c` | the threads, signals, warmup and waits, the plain window, the report |
+| `src/ramp.c`, `src/sessions.c`, `src/skew.c`, `src/timeline.c` | each mode's runner and output: `--ramp-p99`, `--session-rate`, `--skew`, `--idle` / `--ramp-up` |
+| `src/report.c` | the results' text and JSON |
+| `src/stats.c` | histograms, percentiles, merging |
+| `src/worker.c` | the io_uring engine and `worker_loop` |
+| `src/worker_session.c`, `src/worker_skew.c` | the workers' side of `--session-rate` and `--skew` |
+| `src/http.c`, `src/ws.c`, `src/ktls.c` | HTTP/1.1 parsing, WebSocket frames, kernel TLS |
+| `src/tui.c`, `src/history.c` | `--tui`, and the run history it compares with |
+
 ## Building
 
 ```bash
