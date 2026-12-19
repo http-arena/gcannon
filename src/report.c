@@ -121,7 +121,7 @@ void stats_print(const worker_stats_t *s, double elapsed_sec, int num_templates,
             const latency_hist_t *h = &s->tpl_latency[i];
             if (h->count == 0) continue;
             char a[32], p5[32], p9[32], p99b[32], p999b[32];
-            format_latency(a,    sizeof(a),    h->count ? h->sum_us / h->count : 0);
+            format_latency(a,    sizeof(a),    h->sum_us / h->count);
             format_latency(p5,   sizeof(p5),   hist_percentile(h, 0.50));
             format_latency(p9,   sizeof(p9),   hist_percentile(h, 0.90));
             format_latency(p99b, sizeof(p99b), hist_percentile(h, 0.99));
