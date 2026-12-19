@@ -169,6 +169,24 @@ else
     fi
 fi
 
+# ── a long path: the upgrade request was sent from a 1024-byte buffer ──
+path="/$(printf 'p%.0s' $(seq 1 1000))"
+if ! start_ws longpath; then
+    echo "    FAIL  long-path server never started"
+    failures=$((failures + 1))
+else
+    json="$(HOME="$TMP" "$GCANNON" "http://127.0.0.1:$PORT$path" --ws \
+                -c 2 -t 1 -d 1s --warmup-max 2s --json 2>/dev/null)"
+    rc=$?
+    resp="$(printf '%s' "$json" | python3 -c 'import json, sys; print(json.load(sys.stdin)["responses"])' 2>/dev/null)"
+    if [[ $rc -eq 0 && "${resp:-0}" -gt 0 ]]; then
+        printf '    ok    long path          1001 bytes, responses=%s\n' "$resp"
+    else
+        printf '    FAIL  long path          1001 bytes: rc=%s responses=%s\n' "$rc" "${resp:-none}"
+        failures=$((failures + 1))
+    fi
+fi
+
 echo
 if (( failures )); then
     echo "$failures check(s) failed"

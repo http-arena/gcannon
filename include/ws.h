@@ -25,7 +25,7 @@ void ws_parser_reset(ws_parser_t *p);
  * Returns total frame length. Caller provides out_buf (must be >= payload_len + 14). */
 int ws_build_frame(uint8_t *out_buf, const uint8_t *payload, int payload_len);
 
-/* Build the HTTP upgrade request.
- * Returns length written to out_buf. */
+/* Build the HTTP upgrade request into out_buf, as snprintf does: returns its
+ * whole length, which with out_buf NULL and buf_size 0 is the size to give. */
 int ws_build_upgrade_request(char *out_buf, int buf_size,
                              const char *host, int port, const char *path);

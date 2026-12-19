@@ -672,8 +672,10 @@ void worker_init(worker_t *w, const worker_cfg_t *c)
     }
 
     if (c->ws_mode && c->ws_host) {
-        w->ws_upgrade_buf = need(malloc(1024), c->id, "malloc");
-        w->ws_upgrade_len = ws_build_upgrade_request(w->ws_upgrade_buf, 1024,
+        /* The upgrade request, in a buffer as long as snprintf says it is */
+        const int up_len = ws_build_upgrade_request(NULL, 0, c->ws_host, c->ws_port, c->ws_path);
+        w->ws_upgrade_buf = need(malloc(up_len + 1), c->id, "malloc");
+        w->ws_upgrade_len = ws_build_upgrade_request(w->ws_upgrade_buf, up_len + 1,
                                                       c->ws_host, c->ws_port, c->ws_path);
         /* pipeline_depth copies of the frame, to send any number of them at
            once. A frame is at most 14 bytes longer than its message. */
