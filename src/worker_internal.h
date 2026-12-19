@@ -71,8 +71,8 @@ static inline uint64_t xorshift64(uint64_t *state)
     return x;
 }
 
-/* Write a zero-padded decimal number into buf at the given width.
- * E.g. write_padded(buf, 6, 42357) writes "042357". */
+/* val in decimal, zero-padded to width: write_padded(buf, 6, 42357) writes
+   "042357" */
 static inline void write_padded(char *buf, int width, uint64_t val)
 {
     for (int i = width - 1; i >= 0; i--) {
@@ -102,7 +102,6 @@ static inline int fire_requests_at(worker_t *w, gc_conn_t *c, int conn_idx, int 
     if (count > w->pipeline_depth)
         count = w->pipeline_depth;
 
-    /* Cap to remaining requests on this connection */
     if (w->requests_per_conn > 0) {
         const int remaining = w->requests_per_conn - c->requests_sent;
         if (remaining <= 0) return 0;
@@ -119,16 +118,13 @@ static inline int fire_requests_at(worker_t *w, gc_conn_t *c, int conn_idx, int 
         const request_tpl_t *tpl = &w->templates[c->tpl_idx];
 
         if (tpl->num_ph) {
-            /* Template has placeholders — copy to scratch buffer and
-             * substitute every one before sending, each with a value of its
-             * own. Each pipelined copy in the batch gets its own values. */
+            /* Placeholders: the copies go out from the connection's scratch
+               buffer, each pipelined copy with values of its own */
             send_len = count * tpl->request_len;
 
-            /* Ensure scratch buffer is large enough */
             if (c->scratch_len < send_len) {
                 char *nb = malloc(send_len);
-                if (!nb) return 0; /* OOM — skip this batch; retry on next event
-                                      (keeps the old buffer; never deref NULL) */
+                if (!nb) return 0; /* skip this batch; the next event tries again */
                 free(c->scratch_buf);
                 c->scratch_buf = nb;
                 c->scratch_len = send_len;
@@ -161,9 +157,8 @@ static inline int fire_requests_at(worker_t *w, gc_conn_t *c, int conn_idx, int 
     io_uring_prep_send(sqe, c->fd, buf, send_len, MSG_NOSIGNAL);
     io_uring_sqe_set_data64(sqe, PACK_UD(UD_SEND, c->gen, conn_idx));
 
-    /* All requests in this batch go out in one send, so they share
-       the same dispatch timestamp.  Latency = time from batch dispatch
-       to individual response arrival. */
+    /* The batch goes out in one send, so its requests share one start: each
+       one's latency runs from it to that response */
     struct timespec now;
     if (at_ns) {
         now.tv_sec  = (time_t)(at_ns / 1000000000ULL);
