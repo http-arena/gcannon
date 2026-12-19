@@ -7,14 +7,12 @@
 
 struct run;
 
-void report_text(const worker_stats_t *s, double elapsed_sec, int num_templates,
-                 int ws_mode);
-/* The run's --json, with its mode's block */
+/* The run's results as text, or its --json with its mode's block */
+void report_text(const struct run *r);
 void report_json(const struct run *r);
 /* --rate only: target vs achieved rate, schedule lag (and with --no-catch-up the
    slots skipped), connections still open */
-void report_rate(const worker_stats_t *s, double elapsed_sec,
-                 double target_rate, int num_connections, int no_catch_up);
+void report_rate(const struct run *r);
 
 void format_latency(char *buf, size_t sz, uint64_t us);
 void format_count(char *buf, size_t sz, uint64_t n);

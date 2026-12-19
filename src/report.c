@@ -54,9 +54,9 @@ static void print_counts(const char *label, const uint64_t *counts, const int n)
     printf("\n");
 }
 
-void report_text(const worker_stats_t *s, double elapsed_sec, int num_templates,
-                 int ws_mode)
+void report_text(const run_t *r)
 {
+    const worker_stats_t *s = &r->total;
     char p50[32], p90[32], p99[32], p999[32];
     char rps_buf[32], bw_buf[32], avg_buf[32];
 
@@ -68,24 +68,24 @@ void report_text(const worker_stats_t *s, double elapsed_sec, int num_templates,
     const uint64_t avg_us = s->lat.count ? s->lat.sum_us / s->lat.count : 0;
     format_latency(avg_buf, sizeof(avg_buf), avg_us);
 
-    format_count(rps_buf, sizeof(rps_buf), (uint64_t)per_sec(s->responses, elapsed_sec));
-    format_bytes(bw_buf, sizeof(bw_buf), per_sec(s->bytes_read, elapsed_sec));
+    format_count(rps_buf, sizeof(rps_buf), (uint64_t)per_sec(s->responses, r->elapsed));
+    format_bytes(bw_buf, sizeof(bw_buf), per_sec(s->bytes_read, r->elapsed));
 
     printf("\n");
     printf("  Thread Stats   Avg      p50      p90      p99    p99.9\n");
     printf("    Latency   %6s   %6s   %6s   %6s   %6s\n",
            avg_buf, p50, p90, p99, p999);
     printf("\n");
-    if (ws_mode)
+    if (r->o->ws_mode)
         printf("  %lu frames sent in %.2fs, %lu frames received\n",
-               s->requests, elapsed_sec, s->responses);
+               s->requests, r->elapsed, s->responses);
     else
         printf("  %lu requests in %.2fs, %lu responses\n",
-               s->requests, elapsed_sec, s->responses);
+               s->requests, r->elapsed, s->responses);
     printf("  Throughput: %s req/s\n", rps_buf);
     printf("  Bandwidth:  %s\n", bw_buf);
 
-    if (ws_mode) {
+    if (r->o->ws_mode) {
         printf("  WS upgrades: %lu\n", s->ws_upgrades);
         if (s->ws_upgrade_failures)
             printf("  WS upgrades refused: %lu\n", s->ws_upgrade_failures);
@@ -112,17 +112,17 @@ void report_text(const worker_stats_t *s, double elapsed_sec, int num_templates,
 
     /* Past MAX_TRACKED_TEMPLATES the run is one workload over many bodies,
        and nothing is counted per template */
-    if (num_templates > 1 && num_templates <= MAX_TRACKED_TEMPLATES) {
-        print_counts("Per-template", s->tpl_responses, num_templates);
-        print_counts("Per-template-ok", s->tpl_responses_2xx, num_templates);
+    if (r->num_templates > 1 && r->num_templates <= MAX_TRACKED_TEMPLATES) {
+        print_counts("Per-template", s->tpl_responses, r->num_templates);
+        print_counts("Per-template-ok", s->tpl_responses_2xx, r->num_templates);
     }
 
-    if (s->tpl_latency && num_templates > 1) {
+    if (s->tpl_latency && r->num_templates > 1) {
         printf("\n");
         printf("  Per-template latency:\n");
         printf("  %4s  %8s  %8s  %8s  %8s  %8s\n",
                "Tpl", "Avg", "p50", "p90", "p99", "p99.9");
-        for (int i = 0; i < s->num_tpl_latency && i < num_templates; i++) {
+        for (int i = 0; i < s->num_tpl_latency && i < r->num_templates; i++) {
             const latency_hist_t *h = &s->tpl_latency[i];
             if (h->count == 0) continue;
             char a[32], p5[32], p9[32], p99b[32], p999b[32];
@@ -244,19 +244,19 @@ void report_json(const run_t *r)
     printf("\n}\n");
 }
 
-void report_rate(const worker_stats_t *s, double elapsed_sec,
-                 double target_rate, int num_connections, int no_catch_up)
+void report_rate(const run_t *r)
 {
-    const double rps = per_sec(s->responses, elapsed_sec);
+    const worker_stats_t *s = &r->total;
+    const double rps = per_sec(s->responses, r->elapsed);
     char lag[32];
     format_latency(lag, sizeof(lag), s->paced_lag_max_us);
     printf("  Rate:       target %.0f req/s, achieved %.0f (%.2f%%)\n",
-           target_rate, rps, target_rate > 0 ? 100.0 * rps / target_rate : 0.0);
+           r->rate, rps, r->rate > 0 ? 100.0 * rps / r->rate : 0.0);
     printf("  Schedule:   %lu paced sends, %lu more than 1ms late, max lag %s",
            s->paced_sends, s->paced_late, lag);
-    if (no_catch_up)
+    if (r->o->no_catch_up)
         printf(", %lu skipped", s->paced_skipped);
     printf("\n");
     printf("  Active:     %lu of %d connections open at the end\n",
-           s->conns_active, num_connections);
+           s->conns_active, r->conns);
 }

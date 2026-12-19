@@ -304,9 +304,9 @@ int run_report(run_t *r)
     if (o->json_mode) {
         report_json(r);
     } else {
-        report_text(&r->total, r->elapsed, r->num_templates, o->ws_mode);
+        report_text(r);
         if (o->rate > 0)
-            report_rate(&r->total, r->elapsed, r->rate, r->conns, o->no_catch_up);
+            report_rate(r);
         if (o->ramp.p99_us) ramp_print_result(r);
         if (o->skew_on) skew_print_result(r);
         if (o->sess_on) sess_print_result(r);
