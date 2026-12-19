@@ -317,7 +317,6 @@ void sess_step(worker_t *w);
 /* worker_skew.c */
 __attribute__((cold)) void skew_lost(worker_t *w, int conn_idx);
 void skew_look(worker_t *w);
-void skew_quiet(worker_t *w);
-void skew_switch(worker_t *w);
+void skew_apply(worker_t *w, int cost);
 void skew_burst(worker_t *w);
 void skew_pace(worker_t *w);

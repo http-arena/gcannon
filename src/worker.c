@@ -953,11 +953,11 @@ void worker_ctl(worker_t *w, const int req)
     if (req & CTL_LOOK)
         skew_look(w);
     if (req & CTL_QUIET)
-        skew_quiet(w);
+        skew_apply(w, 0);
     if (req & CTL_BURST)
         skew_burst(w);
     if (req & CTL_SWITCH)
-        skew_switch(w);   /* before CTL_PACE: it closes what isn't up */
+        skew_apply(w, 1);   /* before CTL_PACE: it closes what isn't up */
     if (req & CTL_PACE)
         skew_pace(w);
     if (req & CTL_SNAPSHOT) {

@@ -48,16 +48,21 @@ void skew_look(worker_t *w)
 
 /* --skew: park the connections main marked in quiet. Each finishes what it has
    in flight and its socket stays open; the closed loop only sends on an active
-   connection (fire_requests_at), so that is all it takes. From here on no
-   connection is opened (skew_lost), so one that is being reopened right now is
-   dropped, busy or quiet: it would land wherever the kernel puts it. Main
-   counts the busy ones as those left unmarked. */
-void skew_quiet(worker_t *w)
+   connection (fire_requests_at), so that is all it takes. --skew-cost (cost)
+   parks none: the connections main left unmarked send the second request from
+   their next one on, the rest the first. Either way no connection is opened
+   from here on (skew_lost), so one that is being reopened right now is
+   dropped, busy or quiet: it would land wherever the kernel puts it, and the
+   count main made would be off. Main counts the busy ones as those left
+   unmarked. */
+void skew_apply(worker_t *w, const int cost)
 {
     for (int i = 0; i < w->num_active; i++) {
         gc_conn_t *c = &w->conns[i];
         if (c->state == CONN_ACTIVE) {
-            if (w->quiet[i])
+            if (cost)
+                c->tpl_idx = c->stat_idx = w->quiet[i] ? 0 : 1;
+            else if (w->quiet[i])
                 c->state = CONN_PARKED;
             continue;
         }
@@ -70,35 +75,13 @@ void skew_quiet(worker_t *w)
     w->skewed = 1;
 }
 
-/* --skew-cost: nothing goes quiet. The connections main left unmarked send the
-   second request from their next one on, the rest the first. One being
-   reopened right now is dropped, as with skew_quiet, so the count main made
-   stays exact. */
-void skew_switch(worker_t *w)
-{
-    for (int i = 0; i < w->num_active; i++) {
-        gc_conn_t *c = &w->conns[i];
-        if (c->state == CONN_ACTIVE) {
-            c->tpl_idx = w->quiet[i] ? 0 : 1;
-            c->stat_idx = c->tpl_idx;
-            continue;
-        }
-        if (c->state != CONN_CLOSED) {
-            close_conn(w, c, i);
-            c->gen++;
-        }
-        w->quiet[i] = 1;
-    }
-    w->skewed = 1;
-}
-
 /* --skew-cost: from here on a response sends the next request at once, as
    without --rate, and the connections waiting for their time send now. The
    paced paths all read interval_ns, so with it 0 none of them runs. Every
    connection sends the first request meanwhile: the costly one in a closed
    loop takes a CPU for each connection that sends it, and a runtime that
    then answers the others too seldom leaves them unplaced (a reading needs an
-   answer since the last). skew_switch hands the second request out again. */
+   answer since the last). skew_apply hands the second request out again. */
 void skew_burst(worker_t *w)
 {
     w->burst_interval_ns = w->interval_ns;
