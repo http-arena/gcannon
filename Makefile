@@ -1,5 +1,10 @@
 CC      = gcc
-CFLAGS  = -O2 -Wall -Wextra -march=native -Iinclude -DUSE_PICO -Iexternal/picohttpparser
+# -falign-functions=64: every function starts on a cache line, so the event
+# loops, and what they call for each response, keep their speed whatever an
+# edit adds or removes before them. Unaligned, one build measured 0.8% slower
+# than another at -p 16, and 0.8% faster once both were aligned.
+CFLAGS  = -O2 -Wall -Wextra -march=native -falign-functions=64 -Iinclude -DUSE_PICO \
+          -Iexternal/picohttpparser
 LDFLAGS = -luring -lpthread -lssl -lcrypto -lm
 
 BUILDDIR = build

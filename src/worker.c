@@ -659,9 +659,6 @@ void worker_ctl(worker_t *w, const int req)
     atomic_fetch_and_explicit(&w->ctl, ~req, memory_order_release);
 }
 
-/* On a cache line of its own, so its speed doesn't move with whatever code
-   the linker puts before it (about 1% either way, measured) */
-__attribute__((aligned(64)))
 void worker_loop(worker_t *w)
 {
     struct io_uring_cqe *cqes[BATCH_CQES];
