@@ -21,12 +21,24 @@
 
 #include <openssl/ssl.h>
 
+/* An io_uring user_data, 64 bits: [kind:16][gen:16][conn_idx:32] */
+typedef enum { UD_CONNECT = 1, UD_RECV = 2, UD_SEND = 3, UD_CANCEL = 4,
+               UD_POLL = 5 /* TLS handshake readiness */ } ud_kind_t;
+
+#define PACK_UD(kind, gen, idx)  (((uint64_t)(kind) << 48) | ((uint64_t)((gen) & 0xFFFF) << 32) | (uint32_t)(idx))
+#define UD_KIND(ud)              ((ud_kind_t)((ud) >> 48))
+#define UD_GEN(ud)               ((uint16_t)(((ud) >> 32) & 0xFFFF))
+#define UD_IDX(ud)               ((int)((ud) & 0xFFFFFFFF))
+
+#define RING_ENTRIES          4096
+#define BATCH_CQES            2048   /* completions taken per loop iteration, at most */
+#define BUFFER_RING_BGID      1
+
 typedef enum { CONN_CONNECTING, CONN_TLS_HANDSHAKE, CONN_WS_UPGRADING, CONN_ACTIVE,
                CONN_CLOSED,
                CONN_PARKED /* left alone: --skew's once quieted. Nothing is sent
                               on it again */
              } conn_state_t;
-
 
 typedef struct gc_conn {
     int              fd;

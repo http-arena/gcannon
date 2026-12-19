@@ -4,22 +4,9 @@
 
 #define GCANNON_VERSION "0.17.0"
 
-/* An io_uring user_data, 64 bits: [kind:16][gen:16][conn_idx:32] */
-
-typedef enum { UD_CONNECT = 1, UD_RECV = 2, UD_SEND = 3, UD_CANCEL = 4,
-               UD_POLL = 5 /* TLS handshake readiness */ } ud_kind_t;
-
-#define PACK_UD(kind, gen, idx)  (((uint64_t)(kind) << 48) | ((uint64_t)((gen) & 0xFFFF) << 32) | (uint32_t)(idx))
-#define UD_KIND(ud)              ((ud_kind_t)((ud) >> 48))
-#define UD_GEN(ud)               ((uint16_t)(((ud) >> 32) & 0xFFFF))
-#define UD_IDX(ud)               ((int)((ud) & 0xFFFFFFFF))
-
-#define RING_ENTRIES          4096
-#define BUF_RING_ENTRIES      4096
+#define BUF_RING_ENTRIES      4096   /* each worker's receive buffers */
 #define RECV_BUF_SIZE_DEFAULT 4096
-#define BATCH_CQES            2048
 #define PIPELINE_DEPTH_MAX    64
-#define BUFFER_RING_BGID      1
 /* Templates gcannon loads (--raw, --raw-dir). Their per-template counters and
    output are kept only up to MAX_TRACKED_TEMPLATES: past that a run with
    thousands of bodies is one workload, not thousands of rows to report. */
