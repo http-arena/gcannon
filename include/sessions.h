@@ -52,13 +52,13 @@ typedef struct sess_stats {
 } sess_stats_t;
 
 typedef struct sess_result {
-    struct sess_step  *steps;      /* every window measured, in order */
-    int                num_steps;
-    int                best;       /* the passing window of the last step that
-                                      passed, -1 if none did */
-    ramp_verdict_t     stop;       /* why the run ended: RAMP_END when every step ran */
-    struct sess_row   *rows;
-    int                num_rows;
+    struct sess_window *steps;      /* every window measured, in order */
+    int                 num_steps;
+    int                 best;       /* the passing window of the last step that
+                                       passed, -1 if none did */
+    ramp_verdict_t      stop;       /* why the run ended: RAMP_END when every step ran */
+    struct sess_line   *rows;
+    int                 num_rows;
 } sess_result_t;
 
 

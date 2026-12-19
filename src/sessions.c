@@ -15,7 +15,7 @@ typedef struct sess_tpl {
 } sess_tpl_t;
 
 /* --session-rate: one window of a step */
-typedef struct sess_step {
+typedef struct sess_window {
     int            step;           /* 1-based; a window measured again keeps it */
     int            rate;
     int            retry;          /* a later window of a step whose first failed */
@@ -31,17 +31,17 @@ typedef struct sess_step {
     uint64_t       unexpected;     /* responses outside the expected status class */
     int            num_tpl;
     sess_tpl_t     tpl[MAX_TRACKED_TEMPLATES];
-} sess_step_t;
+} sess_window_t;
 
 /* --session-rate: a line of the timeline */
-typedef struct sess_row {
+typedef struct sess_line {
     double   t;                /* when it was cut, from the first step's start */
     int      step;
     uint64_t open;             /* sessions open then */
     uint64_t arrivals, completed;   /* in the interval */
     double   rps;
     uint64_t p50_us, p99_us;
-} sess_row_t;
+} sess_line_t;
 
 /* Add src's counts to dst's. Across workers the open counts add up too; over
    time (later = 1) dst takes src's, the later ones. */
@@ -63,7 +63,7 @@ static void sess_stats_merge(sess_stats_t *dst, const sess_stats_t *src, const i
 }
 
 /* Why a window failed, in words */
-static void sess_describe(char *buf, const size_t sz, const sess_step_t *st,
+static void sess_describe(char *buf, const size_t sz, const sess_window_t *st,
                           const uint64_t p99_max_us)
 {
     if (st->verdict == RAMP_DROPPED)
@@ -105,7 +105,8 @@ static void sess_print_header(FILE *out, const int num_templates)
     fflush(out);
 }
 
-static void sess_print_step(FILE *out, const sess_step_t *st, const uint64_t p99_max_us, const int again)
+static void sess_print_step(FILE *out, const sess_window_t *st, const uint64_t p99_max_us,
+                            const int again)
 {
     char open[32], col[5][32];
     format_count(open, sizeof(open), st->open);
@@ -149,7 +150,7 @@ static void sess_print_step(FILE *out, const sess_step_t *st, const uint64_t p99
     fflush(out);
 }
 
-static void sess_print_row(FILE *out, const sess_row_t *r)
+static void sess_print_row(FILE *out, const sess_line_t *r)
 {
     char open[32], arrived[32], done[32], rps[32], p50[32], p99[32];
     format_count(open,    sizeof(open),    r->open);
@@ -168,7 +169,7 @@ void sess_print_result(const run_t *run)
     const sess_result_t *r = &run->sess;
     printf("  Sessions:   ");
     if (r->best >= 0) {
-        const sess_step_t *b = &r->steps[r->best];
+        const sess_window_t *b = &r->steps[r->best];
         char p99[32];
         format_latency(p99, sizeof(p99), b->win.p99_us);
         printf("%s %d new a second (step %d, p99 %s)",
@@ -177,7 +178,7 @@ void sess_print_result(const run_t *run)
     } else {
         printf("passed at no step");
     }
-    const sess_step_t *last = r->num_steps > 0 ? &r->steps[r->num_steps - 1] : NULL;
+    const sess_window_t *last = r->num_steps > 0 ? &r->steps[r->num_steps - 1] : NULL;
     if (r->stop == RAMP_END) {
         printf("\n");
     } else if (r->stop == RAMP_INTERRUPTED || !last) {
@@ -216,7 +217,7 @@ void sess_print_json(const run_t *run)
     printf(",\n    \"stopped\": \"%s\", \"max_rate\": %d, \"best\": %d,\n    \"steps\": [",
            ramp_verdict_name(r->stop), r->best >= 0 ? r->steps[r->best].rate : 0, r->best);
     for (int i = 0; i < r->num_steps; i++) {
-        const sess_step_t *st = &r->steps[i];
+        const sess_window_t *st = &r->steps[i];
         printf("%s\n      {\"step\": %d, \"rate\": %d, \"retry\": %s, \"elapsed_sec\": %.3f, "
                "\"arrivals\": %lu, \"dropped\": %lu, \"completed\": %lu, \"failed\": %lu, "
                "\"open\": %lu, \"silent\": %lu, "
@@ -249,7 +250,7 @@ void sess_print_json(const run_t *run)
     }
     printf("\n    ],\n    \"timeline\": [");
     for (int i = 0; i < r->num_rows; i++) {
-        const sess_row_t *row = &r->rows[i];
+        const sess_line_t *row = &r->rows[i];
         printf("%s\n      {\"t\": %.3f, \"step\": %d, \"open\": %lu, \"arrivals\": %lu, "
                "\"completed\": %lu, \"rps\": %.2f, \"p50_us\": %lu, \"p99_us\": %lu}",
                i ? "," : "", row->t, row->step, row->open, row->arrivals, row->completed,
@@ -266,7 +267,7 @@ typedef struct sess_acc {
     sess_stats_t   *ss;
 } sess_acc_t;
 
-typedef struct sess_run {
+typedef struct sess_ctx {
     thread_ctx_t      *ctxs;
     int                num_threads;
     int                num_templates;
@@ -282,13 +283,13 @@ typedef struct sess_run {
     long               row_ms;       /* when the timeline's last row was cut */
     int                step;         /* the step running, 1-based */
     sess_result_t     *res;
-} sess_run_t;
+} sess_ctx_t;
 
 /* Every worker copies its figures out and starts them again (CTL_SNAPSHOT |
    CTL_RESET). The copies, summed, go to the timeline's row, and to the window
    while one is open. -1 when Ctrl-C cut it short: a worker that stopped first
    copied nothing, and its last copy would count twice. */
-static int sess_cut(sess_run_t *r)
+static int sess_cut(sess_ctx_t *r)
 {
     ctl_all(r->ctxs, r->num_threads, CTL_SNAPSHOT | CTL_RESET);
     if (!g_running)
@@ -311,12 +312,12 @@ static int sess_cut(sess_run_t *r)
 
 /* A line of the timeline, on stderr: what the interval since the last
    brought */
-static void sess_row(sess_run_t *r)
+static void sess_row(sess_ctx_t *r)
 {
     if (sess_cut(r) < 0)
         return;
     const long now = ms_since(&r->t0);
-    const sess_row_t row = {
+    const sess_line_t row = {
         .t         = now / 1000.0,
         .step      = r->step,
         .open      = r->row.ss->open,
@@ -338,7 +339,7 @@ static void sess_row(sess_run_t *r)
 
 /* Run until until_ms from the first step's start, cutting a row of the
    timeline at every SESS_ROW_MS on the way. 0, or -1 on Ctrl-C. */
-static int sess_wait(sess_run_t *r, const long until_ms)
+static int sess_wait(sess_ctx_t *r, const long until_ms)
 {
     while (g_running) {
         const long row_at = (long)(r->res->num_rows + 1) * SESS_ROW_MS;
@@ -355,11 +356,11 @@ static int sess_wait(sess_run_t *r, const long until_ms)
 }
 
 /* One window's figures, and whether it passed */
-static sess_step_t sess_evaluate(const sess_run_t *r, const worker_stats_t *s,
-                                 const sess_stats_t *ss, const int retry, const double elapsed)
+static sess_window_t sess_evaluate(const sess_ctx_t *r, const worker_stats_t *s,
+                                   const sess_stats_t *ss, const int retry, const double elapsed)
 {
     const sess_plan_t *p = &r->o->sess_plan;
-    sess_step_t st = {
+    sess_window_t st = {
         .step            = r->step,
         .rate            = p->rates[r->step - 1],
         .retry           = retry,
@@ -419,7 +420,7 @@ static sess_step_t sess_evaluate(const sess_run_t *r, const worker_stats_t *s,
  *
  * Returns the stats of the last window that passed, or else of the last
  * window measured; NULL if Ctrl-C came before any. */
-static worker_stats_t *sess_steps(sess_run_t *r)
+static worker_stats_t *sess_steps(sess_ctx_t *r)
 {
     const sess_plan_t *p = &r->o->sess_plan;
     sess_result_t *res = r->res;
@@ -468,7 +469,7 @@ static worker_stats_t *sess_steps(sess_run_t *r)
 
             if (res->num_steps % 16 == 0)
                 res->steps = xrealloc(res->steps, (size_t)(res->num_steps + 16) * sizeof(*res->steps));
-            const sess_step_t st = sess_evaluate(r, cur, r->win.ss, t > 0, elapsed);
+            const sess_window_t st = sess_evaluate(r, cur, r->win.ss, t > 0, elapsed);
             res->steps[res->num_steps++] = st;
             passed = st.verdict == RAMP_OK;
             sess_print_step(r->out, &st, p->p99_us, !passed && t + 1 < r->o->ramp.tries);
@@ -499,7 +500,7 @@ out:
 const worker_stats_t *sess_run(run_t *r, worker_stats_t *alt)
 {
     sess_stats_t *ss = xcalloc(3, sizeof(*ss));
-    sess_run_t run = {
+    sess_ctx_t ctx = {
         .ctxs = r->ctxs, .num_threads = r->o->num_threads, .num_templates = r->num_templates,
         .o = r->o, .out = r->o->json_mode ? stderr : stdout,
         .piece = { stats_new(r->total.num_tpl_latency), &ss[0] },
@@ -507,9 +508,9 @@ const worker_stats_t *sess_run(run_t *r, worker_stats_t *alt)
         .win   = { &r->total, &ss[2] },
         .a = &r->total, .b = alt, .res = &r->sess,
     };
-    const worker_stats_t *shown = sess_steps(&run);
-    stats_free(run.piece.s);
-    stats_free(run.row.s);
+    const worker_stats_t *shown = sess_steps(&ctx);
+    stats_free(ctx.piece.s);
+    stats_free(ctx.row.s);
     free(ss);
     if (shown) {
         /* The results are the window that passed last, or else the last one */
