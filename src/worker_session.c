@@ -425,6 +425,8 @@ static long sess_wait_ns(const worker_t *w)
 /* --session-rate's event loop: worker_loop's, with the session's own answers
    to what completes. Apart, so that worker_loop's machine code carries none
    of the sessions' branches. */
+/* On a cache line of its own, as worker_loop is */
+__attribute__((aligned(64)))
 void session_loop(worker_t *w)
 {
     struct io_uring_cqe *cqes[BATCH_CQES];
