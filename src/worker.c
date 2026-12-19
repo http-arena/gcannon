@@ -675,14 +675,15 @@ void worker_init(worker_t *w, const worker_cfg_t *c)
         w->ws_upgrade_buf = need(malloc(1024), c->id, "malloc");
         w->ws_upgrade_len = ws_build_upgrade_request(w->ws_upgrade_buf, 1024,
                                                       c->ws_host, c->ws_port, c->ws_path);
-        /* pipeline_depth copies of the frame, to send any number of them at once */
-        uint8_t single_frame[256];
-        const int frame_len = ws_build_frame(single_frame, c->ws_payload, c->ws_payload_len);
+        /* pipeline_depth copies of the frame, to send any number of them at
+           once. A frame is at most 14 bytes longer than its message. */
+        w->ws_frame_buf = need(malloc(((size_t)c->ws_payload_len + 14) * c->pipeline_depth),
+                               c->id, "malloc");
+        const int frame_len = ws_build_frame(w->ws_frame_buf, c->ws_payload, c->ws_payload_len);
         w->ws_frame_len = frame_len;
         w->ws_pipeline_len = frame_len * c->pipeline_depth;
-        w->ws_frame_buf = need(malloc(w->ws_pipeline_len), c->id, "malloc");
-        for (int i = 0; i < c->pipeline_depth; i++)
-            memcpy(w->ws_frame_buf + i * frame_len, single_frame, frame_len);
+        for (int i = 1; i < c->pipeline_depth; i++)
+            memcpy(w->ws_frame_buf + i * frame_len, w->ws_frame_buf, frame_len);
     }
 
     struct io_uring_params params = {

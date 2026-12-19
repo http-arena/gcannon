@@ -151,6 +151,24 @@ print("%s\t%s\t%s" % (resp, up, "; ".join(bad)))
     fi
 fi
 
+# ── a long --ws-msg: its frame was built in 256 bytes on the stack ──
+msg="$(printf 'm%.0s' $(seq 1 1000))"
+if ! start_ws long --payload 1000; then
+    echo "    FAIL  long-message server never started"
+    failures=$((failures + 1))
+else
+    json="$(HOME="$TMP" "$GCANNON" "http://127.0.0.1:$PORT/ws" --ws-msg "$msg" \
+                -c 2 -t 1 -p 2 -d 1s --json 2>/dev/null)"
+    rc=$?
+    resp="$(printf '%s' "$json" | python3 -c 'import json, sys; print(json.load(sys.stdin)["responses"])' 2>/dev/null)"
+    if [[ $rc -eq 0 && "${resp:-0}" -gt 0 ]]; then
+        printf '    ok    long message       1000 bytes, responses=%s\n' "$resp"
+    else
+        printf '    FAIL  long message       1000 bytes: rc=%s responses=%s\n' "$rc" "${resp:-none}"
+        failures=$((failures + 1))
+    fi
+fi
+
 echo
 if (( failures )); then
     echo "$failures check(s) failed"
