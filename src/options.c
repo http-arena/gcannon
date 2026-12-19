@@ -14,6 +14,7 @@
 #include "options.h"
 #include "constants.h"
 #include "ktls.h"
+#include "xalloc.h"
 
 int refuse(const char *fmt, ...)
 {
@@ -439,14 +440,12 @@ static int check_sessions(options_t *o)
         return refuse("--session-rate needs --session-requests, the requests each "
                       "session sends");
     sess_plan_t *p = &o->sess_plan;
-    int *rates = calloc(count_items(o->sess_rates), sizeof(*rates));
-    sess_requests_t *req = calloc(count_items(o->sess_requests), sizeof(*req));
-    sess_think_t *think = calloc(o->sess_think ? count_items(o->sess_think) : 1, sizeof(*think));
+    int *rates = xcalloc(count_items(o->sess_rates), sizeof(*rates));
+    sess_requests_t *req = xcalloc(count_items(o->sess_requests), sizeof(*req));
+    sess_think_t *think = xcalloc(o->sess_think ? count_items(o->sess_think) : 1, sizeof(*think));
     p->rates = rates;
     p->req = req;
     p->think = think;
-    if (!rates || !req || !think)
-        return refuse("out of memory");
     if ((p->num_rates = parse_list(o->sess_rates, rate_item, rates)) < 0)
         return refuse("--session-rate takes new sessions a second for each step, "
                       "comma-separated, like 640,1590,2540 (got '%s')", o->sess_rates);
@@ -738,13 +737,11 @@ int options_check_run(options_t *o, const int num_templates)
        weights (even without it), and each template's latency is reported */
     if (o->sess_on) {
         sess_plan_t *p = &o->sess_plan;
-        double *mix = calloc(o->sess_mix ? count_items(o->sess_mix) : num_templates,
-                             sizeof(double));
-        double *cum = calloc(num_templates, sizeof(double));
+        double *mix = xcalloc(o->sess_mix ? count_items(o->sess_mix) : num_templates,
+                              sizeof(double));
+        double *cum = xcalloc(num_templates, sizeof(double));
         p->mix = mix;
         p->mix_cum = cum;
-        if (!mix || !cum)
-            return refuse("out of memory");
         int n = num_templates;
         if (!o->sess_mix) {
             for (int i = 0; i < n; i++)
@@ -789,9 +786,7 @@ int options_check_run(options_t *o, const int num_templates)
     const uint32_t base_ip = ntohl(o->addr.sin_addr.s_addr);
     if ((uint64_t)base_ip + (uint64_t)(o->addr_span - 1) > 0xFFFFFFFFULL)
         return refuse("--addr-span %d runs past 255.255.255.255", o->addr_span);
-    o->addrs = calloc(o->addr_span, sizeof(*o->addrs));
-    if (!o->addrs)
-        return refuse("out of memory");
+    o->addrs = xcalloc(o->addr_span, sizeof(*o->addrs));
     for (int i = 0; i < o->addr_span; i++) {
         o->addrs[i] = o->addr;
         o->addrs[i].sin_addr.s_addr = htonl(base_ip + (uint32_t)i);

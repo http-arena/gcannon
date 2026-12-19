@@ -8,6 +8,7 @@
 #include "sessions.h"
 #include "skew.h"
 #include "worker.h"
+#include "xalloc.h"
 
 /* Cleared by Ctrl-C, and as a run ends: every loop of the run, the workers'
    included, stops with it */
@@ -70,7 +71,3 @@ void sleep_running(long ms);
 
 /* Worker i's share of n connections, split the way -c is */
 int  thread_share(int n, int num_threads, int i);
-
-/* calloc and realloc, which end the run when memory runs out */
-void *xcalloc(size_t n, size_t size);
-void *xrealloc(void *p, size_t size);

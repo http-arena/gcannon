@@ -429,23 +429,3 @@ int thread_share(const int n, const int num_threads, const int i)
 {
     return n / num_threads + (i < n % num_threads ? 1 : 0);
 }
-
-void *xcalloc(const size_t n, const size_t size)
-{
-    void *p = calloc(n, size);
-    if (!p && n && size) {
-        fprintf(stderr, "Error: out of memory\n");
-        exit(1);
-    }
-    return p;
-}
-
-void *xrealloc(void *p, const size_t size)
-{
-    void *q = realloc(p, size);
-    if (!q && size) {
-        fprintf(stderr, "Error: out of memory\n");
-        exit(1);
-    }
-    return q;
-}

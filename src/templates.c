@@ -11,6 +11,7 @@
 #include "constants.h"
 #include "http.h"
 #include "options.h"
+#include "xalloc.h"
 
 static int count_digits(uint64_t n)
 {
@@ -33,7 +34,7 @@ static int scan_placeholders(char **buf, int *len, placeholder_t **out, int *num
                              const char *path)
 {
     placeholder_t *phs = NULL;
-    int n = 0, cap = 0, from = 0;
+    int n = 0, from = 0;
     *out = NULL;
     *num = 0;
 
@@ -56,16 +57,8 @@ static int scan_placeholders(char **buf, int *len, placeholder_t **out, int *num
             free(phs);
             return -1;
         }
-        if (n == cap) {
-            cap = cap ? cap * 2 : 8;
-            placeholder_t *grown = realloc(phs, (size_t)cap * sizeof(*phs));
-            if (!grown) {
-                fprintf(stderr, "Error: out of memory\n");
-                free(phs);
-                return -1;
-            }
-            phs = grown;
-        }
+        if (n % 8 == 0)
+            phs = xrealloc(phs, (size_t)(n + 8) * sizeof(*phs));
         placeholder_t *ph = &phs[n];
         memset(ph, 0, sizeof(*ph));
 
@@ -122,12 +115,7 @@ static int scan_placeholders(char **buf, int *len, placeholder_t **out, int *num
         const int delta = ph->width - ph_len;
         if (delta != 0) {
             const int new_len = *len + delta;
-            char *new_buf = malloc((size_t)new_len + 1);
-            if (!new_buf) {
-                fprintf(stderr, "Error: out of memory\n");
-                free(phs);
-                return -1;
-            }
+            char *new_buf = xmalloc((size_t)new_len + 1);
             memcpy(new_buf, *buf, at);
             memset(new_buf + at, '0', ph->width);
             memcpy(new_buf + at + ph->width, *buf + at + ph_len, *len - at - ph_len);
@@ -158,12 +146,7 @@ static char *load_file(const char *path, int *out_len)
     const long sz = ftell(f);
     fseek(f, 0, SEEK_SET);
     /* one byte more, NUL: the Host header fallback reads it with strstr */
-    char *buf = malloc(sz + 1);
-    if (!buf) {
-        fprintf(stderr, "Error: out of memory reading '%s'\n", path);
-        fclose(f);
-        return NULL;
-    }
+    char *buf = xmalloc(sz + 1);
     if ((long)fread(buf, 1, sz, f) != sz) {
         fprintf(stderr, "Error: failed to read '%s'\n", path);
         free(buf);
@@ -192,9 +175,8 @@ static int cmp_str(const void *a, const void *b)
 static int split_raw_list(const char *list, char ***out, int *count)
 {
     char **paths = NULL;
-    int n = 0, cap = 0;
-    char *dup = strdup(list);
-    if (!dup) { fprintf(stderr, "Error: out of memory\n"); return -1; }
+    int n = 0;
+    char *dup = xstrdup(list);
     char *saveptr;
     for (char *tok = strtok_r(dup, ",", &saveptr); tok; tok = strtok_r(NULL, ",", &saveptr)) {
         if (n == MAX_TEMPLATES) {
@@ -203,18 +185,9 @@ static int split_raw_list(const char *list, char ***out, int *count)
             free(dup); free_paths(paths, n);
             return -1;
         }
-        if (n == cap) {
-            cap = cap ? cap * 2 : 16;
-            char **grown = realloc(paths, (size_t)cap * sizeof(*paths));
-            if (!grown) { fprintf(stderr, "Error: out of memory\n"); free(dup); free_paths(paths, n); return -1; }
-            paths = grown;
-        }
-        if (!(paths[n] = strdup(tok))) {
-            fprintf(stderr, "Error: out of memory\n");
-            free(dup); free_paths(paths, n);
-            return -1;
-        }
-        n++;
+        if (n % 16 == 0)
+            paths = xrealloc(paths, (size_t)(n + 16) * sizeof(*paths));
+        paths[n++] = xstrdup(tok);
     }
     free(dup);
     *out = paths;
@@ -233,15 +206,14 @@ static int list_raw_dir(const char *dir, char ***out, int *count)
         return -1;
     }
     char **paths = NULL;
-    int n = 0, cap = 0;
+    int n = 0;
     const size_t dlen = strlen(dir);
     struct dirent *e;
     while ((e = readdir(d))) {
         if (e->d_name[0] == '.')
             continue;
         const size_t plen = dlen + 1 + strlen(e->d_name) + 1;
-        char *path = malloc(plen);
-        if (!path) { fprintf(stderr, "Error: out of memory\n"); closedir(d); free_paths(paths, n); return -1; }
+        char *path = xmalloc(plen);
         snprintf(path, plen, "%s/%s", dir, e->d_name);
         struct stat st;
         if (stat(path, &st) != 0 || !S_ISREG(st.st_mode)) {
@@ -253,12 +225,8 @@ static int list_raw_dir(const char *dir, char ***out, int *count)
             free(path); closedir(d); free_paths(paths, n);
             return -1;
         }
-        if (n == cap) {
-            cap = cap ? cap * 2 : 256;
-            char **grown = realloc(paths, (size_t)cap * sizeof(*paths));
-            if (!grown) { fprintf(stderr, "Error: out of memory\n"); free(path); closedir(d); free_paths(paths, n); return -1; }
-            paths = grown;
-        }
+        if (n % 256 == 0)
+            paths = xrealloc(paths, (size_t)(n + 256) * sizeof(*paths));
         paths[n++] = path;
     }
     closedir(d);
@@ -284,20 +252,14 @@ static int idempotent_method(const char *req, const int len)
     return 0;
 }
 
-static int build_pipeline_from_raw(const char *raw, int raw_len,
-                                   int pipeline_depth, request_tpl_t *tpl)
+/* The template's pipeline: pipeline_depth copies of the request */
+static void build_pipeline(const char *raw, int raw_len, int pipeline_depth, request_tpl_t *tpl)
 {
     tpl->request_len  = raw_len;
     tpl->pipeline_len = raw_len * pipeline_depth;
-    tpl->pipeline_buf = malloc(tpl->pipeline_len);
-    if (!tpl->pipeline_buf) {
-        fprintf(stderr, "Error: out of memory building pipeline\n");
-        return -1;
-    }
-    memcpy(tpl->pipeline_buf, raw, raw_len);
-    for (int i = 1; i < pipeline_depth; i++)
+    tpl->pipeline_buf = xmalloc(tpl->pipeline_len);
+    for (int i = 0; i < pipeline_depth; i++)
         memcpy(tpl->pipeline_buf + i * raw_len, raw, raw_len);
-    return 0;
 }
 
 /* No URL: the target is host:port from the Host header of the first file */
@@ -342,8 +304,7 @@ static int load_raw(options_t *o, request_tpl_t **out, int *num)
         return -1;
     }
 
-    request_tpl_t *templates = calloc(count, sizeof(request_tpl_t));
-    if (!templates) { fprintf(stderr, "Error: out of memory\n"); free_paths(paths, count); return -1; }
+    request_tpl_t *templates = xcalloc(count, sizeof(request_tpl_t));
     *out = templates;
     for (int f = 0; f < count; f++) {
         int raw_len;
@@ -357,9 +318,7 @@ static int load_raw(options_t *o, request_tpl_t **out, int *num)
         if (scan_placeholders(&raw, &raw_len, &tpl->ph, &tpl->num_ph, paths[f]) != 0) {
             free(raw); free_paths(paths, count); return -1;
         }
-        if (build_pipeline_from_raw(raw, raw_len, o->pipeline_depth, tpl) < 0) {
-            free(raw); free_paths(paths, count); return -1;
-        }
+        build_pipeline(raw, raw_len, o->pipeline_depth, tpl);
         tpl->idempotent = idempotent_method(raw, raw_len);
         *num = f + 1;
         free(raw);
@@ -375,13 +334,15 @@ int templates_build(options_t *o, request_tpl_t **out, int *num)
     if (o->raw_files || o->raw_dir)
         return load_raw(o, out, num);
 
-    /* A GET of the URL */
-    request_tpl_t *t = calloc(1, sizeof(request_tpl_t));
-    if (!t) { fprintf(stderr, "Error: out of memory\n"); return -1; }
-    t->pipeline_len = http_build_pipeline(o->host, o->port, o->path, o->pipeline_depth,
-                                          &t->pipeline_buf);
-    t->request_len  = t->pipeline_len / o->pipeline_depth;
-    t->idempotent   = 1;   /* a GET */
+    /* A GET of the URL, its Host header with the port unless it is 80 or 443 */
+    request_tpl_t *t = xcalloc(1, sizeof(request_tpl_t));
+    char get[sizeof(o->host) + sizeof(o->path) + 64];
+    const int len = o->port == 80 || o->port == 443
+        ? snprintf(get, sizeof(get), "GET %s HTTP/1.1\r\nHost: %s\r\n\r\n", o->path, o->host)
+        : snprintf(get, sizeof(get), "GET %s HTTP/1.1\r\nHost: %s:%d\r\n\r\n", o->path, o->host,
+                   o->port);
+    build_pipeline(get, len, o->pipeline_depth, t);
+    t->idempotent = 1;
     *out = t;
     *num = 1;
     return 0;

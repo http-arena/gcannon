@@ -1,8 +1,9 @@
 #include "stats.h"
 
-#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+#include "xalloc.h"
 
 void hist_record(latency_hist_t *h, uint64_t latency_us)
 {
@@ -126,14 +127,10 @@ void stats_copy(worker_stats_t *dst, const worker_stats_t *src)
 
 worker_stats_t *stats_new(const int num_templates)
 {
-    worker_stats_t *s = calloc(1, sizeof(*s));
-    if (s && num_templates > 1) {
-        s->tpl_latency = calloc(num_templates, sizeof(latency_hist_t));
+    worker_stats_t *s = xcalloc(1, sizeof(*s));
+    if (num_templates > 1) {
+        s->tpl_latency = xcalloc(num_templates, sizeof(latency_hist_t));
         s->num_tpl_latency = num_templates;
-    }
-    if (!s || (num_templates > 1 && !s->tpl_latency)) {
-        fprintf(stderr, "Error: out of memory\n");
-        exit(1);
     }
     return s;
 }
