@@ -20,6 +20,18 @@ static void sigint_handler(int sig)
     g_running = 0;
 }
 
+/* Whether a is later than b */
+static int after(const struct timespec *a, const struct timespec *b)
+{
+    return a->tv_sec > b->tv_sec || (a->tv_sec == b->tv_sec && a->tv_nsec > b->tv_nsec);
+}
+
+/* Seconds from a to b */
+static double secs(const struct timespec *a, const struct timespec *b)
+{
+    return (b->tv_sec - a->tv_sec) + (b->tv_nsec - a->tv_nsec) / 1e9;
+}
+
 static void *worker_thread(void *arg)
 {
     thread_ctx_t *ctx = arg;
@@ -47,16 +59,12 @@ static void reserve_files(const int n)
 static void print_banner(const run_t *r)
 {
     const options_t *o = r->o;
+    const char *sep = " [";
     printf("gcannon v%s", GCANNON_VERSION);
-    if (o->ws_mode || o->cqe_latency || o->per_tpl_latency) {
-        printf(" [");
-        int first = 1;
-        if (o->ws_mode)        { printf("WS");             first = 0; }
-        if (o->cqe_latency)    { printf("%sCQE",   first ? "" : ", "); first = 0; }
-        if (o->per_tpl_latency){ printf("%sTPL",   first ? "" : ", "); first = 0; }
-        printf("]");
-    }
-    printf("\n");
+    if (o->ws_mode)         { printf("%sWS", sep);  sep = ", "; }
+    if (o->cqe_latency)     { printf("%sCQE", sep); sep = ", "; }
+    if (o->per_tpl_latency) { printf("%sTPL", sep); sep = ", "; }
+    printf("%s\n", *sep == ',' ? "]" : "");
     printf("  Target:    %s:%d%s\n", o->host, o->port, o->path);
     if (o->tls)
         printf("  TLS:       1.3 via kernel TLS (certificate not verified)\n");
@@ -274,17 +282,12 @@ int run_window(run_t *r)
        each worker closes its own connections before it returns, and that
        teardown is no part of the measurement */
     struct timespec end_time = ctxs[0].worker.stopped_at;
-    for (int i = 1; i < num_threads; i++) {
-        const struct timespec *t = &ctxs[i].worker.stopped_at;
-        if (t->tv_sec > end_time.tv_sec ||
-            (t->tv_sec == end_time.tv_sec && t->tv_nsec > end_time.tv_nsec))
-            end_time = *t;
-    }
-    if (end_time.tv_sec < start_time.tv_sec ||
-        (end_time.tv_sec == start_time.tv_sec && end_time.tv_nsec < start_time.tv_nsec))
+    for (int i = 1; i < num_threads; i++)
+        if (after(&ctxs[i].worker.stopped_at, &end_time))
+            end_time = ctxs[i].worker.stopped_at;
+    if (after(&start_time, &end_time))
         clock_gettime(CLOCK_MONOTONIC, &end_time);
-    r->elapsed = (end_time.tv_sec - start_time.tv_sec)
-               + (end_time.tv_nsec - start_time.tv_nsec) / 1e9;
+    r->elapsed = secs(&start_time, &end_time);
 
     for (int i = 0; i < num_threads; i++)
         stats_merge(&r->total, &ctxs[i].worker.stats);
@@ -362,13 +365,10 @@ double snap_elapsed(const thread_ctx_t *ctxs, const int num_threads,
                     const struct timespec *opened)
 {
     struct timespec closed = *opened;
-    for (int i = 0; i < num_threads; i++) {
-        const struct timespec *at = &ctxs[i].worker.snap_at;
-        if (at->tv_sec > closed.tv_sec ||
-            (at->tv_sec == closed.tv_sec && at->tv_nsec > closed.tv_nsec))
-            closed = *at;
-    }
-    return (closed.tv_sec - opened->tv_sec) + (closed.tv_nsec - opened->tv_nsec) / 1e9;
+    for (int i = 0; i < num_threads; i++)
+        if (after(&ctxs[i].worker.snap_at, &closed))
+            closed = ctxs[i].worker.snap_at;
+    return secs(opened, &closed);
 }
 
 /* Wait for the first `target` connections to settle (become ready, or fail
