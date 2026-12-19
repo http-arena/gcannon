@@ -59,6 +59,23 @@ expect_rejected() {
     fi
 }
 
+# The same, and the message must say why: it holds this text.
+expect_refused() {
+    local desc="$1" want="$2"; shift 2
+    local out rc
+    out="$("$GCANNON" "$@" 2>&1)"; rc=$?
+
+    if (( rc == 0 || rc >= 128 )); then
+        printf '    FAIL  %-26s exit %d, expected a refusal\n' "$desc" "$rc"
+        failures=$((failures + 1))
+    elif ! grep -qF -- "$want" <<<"$out"; then
+        printf '    FAIL  %-26s no "%s" in: %s\n' "$desc" "$want" "$(head -1 <<<"$out")"
+        failures=$((failures + 1))
+    else
+        printf '    ok    %-26s %s\n' "$desc" "$(head -1 <<<"$out")"
+    fi
+}
+
 # Guard against over-rejecting: a sane command line must still start a run.
 expect_accepted() {
     local desc="$1"; shift
@@ -107,6 +124,37 @@ expect_rejected "-r negative"   "$DEAD_URL" -c 4 -t 1  -d 1s -r -3
 expect_rejected "fewer conns than threads" "$DEAD_URL" -c 2 -t 4 -d 1s
 
 expect_accepted "valid run" -c 4 -t 2 -d 1s
+
+# --session-rate: what it refuses, and what it needs
+S=(--session-rate 100 --session-requests 5)
+C="cannot be combined with"
+expect_refused "sessions with --rate"        "$C --rate"          "$DEAD_URL" -c 8 -d 1s "${S[@]}" --rate 100
+expect_refused "sessions with -r"            "$C -r"              "$DEAD_URL" -c 8 -d 1s "${S[@]}" -r 5
+expect_refused "sessions with -p 2"          "needs -p 1"         "$DEAD_URL" -c 8 -d 1s "${S[@]}" -p 2
+expect_refused "sessions with --ws"          "$C --ws"            "$DEAD_URL" -c 8 -d 1s "${S[@]}" --ws
+expect_refused "sessions with --idle"        "$C --idle"          "$DEAD_URL" -c 8 -d 1s "${S[@]}" --idle 4
+expect_refused "sessions with --ramp-up"     "$C --ramp-up"       "$DEAD_URL" -c 8 -d 1s "${S[@]}" --ramp-up 1s
+expect_refused "sessions with --ramp"        "$C --ramp"          "$DEAD_URL" -c 8 -d 1s "${S[@]}" --ramp 2
+expect_refused "sessions with --ramp-step"   "$C --ramp-step"     "$DEAD_URL" -c 8 -d 1s "${S[@]}" --ramp-step x2
+expect_refused "sessions with --skew"        "$C --skew"          "$DEAD_URL" -c 8 -d 1s "${S[@]}" --skew 50%
+expect_refused "sessions with --skew-keep"   "$C --skew-keep"     "$DEAD_URL" -c 8 -d 1s "${S[@]}" --skew-keep 2
+expect_refused "sessions with --tui"         "$C --tui"           "$DEAD_URL" -c 8 -d 1s "${S[@]}" --tui
+expect_refused "sessions with --connect-limit" "$C --connect-limit" "$DEAD_URL" -c 8 -d 1s "${S[@]}" --connect-limit 4
+expect_refused "sessions with --warmup-max"  "$C --warmup-max"    "$DEAD_URL" -c 8 -d 1s "${S[@]}" --warmup-max 5s
+expect_refused "sessions, no requests"       "needs --session-requests" "$DEAD_URL" -c 8 -d 1s --session-rate 100
+expect_refused "requests alone"              "--session-requests needs --session-rate" "$DEAD_URL" -c 8 -d 1s --session-requests 5
+expect_refused "think alone"                 "--session-think needs --session-rate" "$DEAD_URL" -c 8 -d 1s --session-think 10ms
+expect_refused "mix alone"                   "--session-mix needs --session-rate" "$DEAD_URL" -c 8 -d 1s --session-mix 1,2
+expect_refused "session rate 0"              "--session-rate takes" "$DEAD_URL" -c 8 -d 1s --session-rate 0 --session-requests 5
+expect_refused "session rate gap"            "--session-rate takes" "$DEAD_URL" -c 8 -d 1s --session-rate 10,,20 --session-requests 5
+expect_refused "requests backwards"          "--session-requests takes" "$DEAD_URL" -c 8 -d 1s --session-rate 10 --session-requests 9-1:5
+expect_refused "requests weight 0"           "--session-requests takes" "$DEAD_URL" -c 8 -d 1s --session-rate 10 --session-requests 5:0
+expect_refused "think with no unit"          "--session-think takes" "$DEAD_URL" -c 8 -d 1s "${S[@]}" --session-think 10
+expect_refused "think, space after :"       "--session-think takes" "$DEAD_URL" -c 8 -d 1s "${S[@]}" --session-think "10ms: 50"
+expect_refused "requests, space after :"    "--session-requests takes" "$DEAD_URL" -c 8 -d 1s --session-rate 10 --session-requests "5: 1"
+expect_refused "mix for 2 of 1 templates"    "2 weights for 1 template" "$DEAD_URL" -c 8 -d 1s "${S[@]}" --session-mix 1,2
+expect_refused "sessions p99 of 5s"          "under 5s"           "$DEAD_URL" -c 8 -d 1s "${S[@]}" --ramp-p99 5s
+expect_accepted "valid session run" -c 4 -t 2 -d 1s --session-rate 20 --session-requests 1-3 --session-think 0ms
 
 echo
 if (( failures )); then

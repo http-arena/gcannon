@@ -47,7 +47,7 @@ gcannon http://localhost:8080 --raw get.raw,post.raw -c 256 -t 4 -d 5s
 | `-s` | 200 | Expected HTTP status code |
 | `--raw` | | Comma-separated raw request files |
 | `--raw-dir` | | Every regular file in this directory whose name does not start with `.`, sorted by name, one template each (up to 65,536). Instead of `--raw`. See [Thousands of templates](#thousands-of-templates---raw-dir) |
-| `--seed` | | Seed the placeholders' random values (an unsigned 64-bit integer): with the same seed, a connection sends the same values on every run |
+| `--seed` | | Seed the placeholders' random values (an unsigned 64-bit integer): with the same seed, a connection sends the same values on every run. With `--session-rate` it also fixes each thread's arrivals and what its sessions draw, for a given `-t` |
 | `--ws` | | WebSocket echo mode |
 | `--ws-msg` | `hello` | WebSocket message payload |
 | `--tui` | | TUI mode: progress bar, live sparkline, colored results |
@@ -62,10 +62,10 @@ gcannon http://localhost:8080 --raw get.raw,post.raw -c 256 -t 4 -d 5s
 | `--connect-limit` | all at once | First connection attempts in flight per thread, over `https://` until the TLS handshake is done; each one that finishes starts the next |
 | `--warmup-max` | 10s | Longest the warmup waits for connections to settle before measuring anyway |
 | `--settle` | 0 | How long the load keeps running after every connection is up before the window opens |
-| `--ramp-p99` | | Grow the connections a step at a time until p99 goes over this latency (`5ms`, `500us`, `1.5s`); `-c` is the ceiling, `-d` each step's window. See [Ramp to a p99 threshold](#ramp-to-a-p99-threshold---ramp-p99) |
+| `--ramp-p99` | | Grow the connections a step at a time until p99 goes over this latency (`5ms`, `500us`, `1.5s`); `-c` is the ceiling, `-d` each step's window. With `--session-rate`, the p99 each window must stay within. See [Ramp to a p99 threshold](#ramp-to-a-p99-threshold---ramp-p99) |
 | `--ramp` | `-t` | The first step's connection count (with `--ramp-p99`), or the active connections opened before the ramp (with `--ramp-up`) |
 | `--ramp-step` | `x2` | How the steps grow: `x<factor>` multiplies, `+<n>` adds (with `--ramp-p99`) |
-| `--ramp-tries` | 2 | The windows a step may take, 1 to 10 (with `--ramp-p99`): one that fails is measured again until it passes or runs out, and the last step, at `-c`, takes them all. The results are the best passing window |
+| `--ramp-tries` | 2 | The windows a step may take, 1 to 10 (with `--ramp-p99` or `--session-rate`): one that fails is measured again until it passes or runs out, and with `--ramp-p99` the last step, at `-c`, takes them all. The results are the best passing window; with `--session-rate`, the passing window of the last step that passed |
 | `--idle` | | Part of `-c` (a count, or a share like `90%`) that opens, sends one request and is then left alone. See [Idle connections](#idle-connections-and-a-timed-ramp---idle---ramp-up) |
 | `--ramp-up` | | Open the connections beyond `--ramp` evenly over this long, inside the measured window (`2m`). Needs `--ramp` |
 | `--skew` | | After a window with every connection busy, quiet the connections of this share of the server's CPUs (`50%`) and measure again. The server must be on this host. See [Uneven load](#uneven-load-over-the-servers-cpus---skew) |
@@ -74,6 +74,10 @@ gcannon http://localhost:8080 --raw get.raw,post.raw -c 256 -t 4 -d 5s
 | `--skew-cost` | | With `--rate` and two `--raw` requests: nothing goes quiet, and the second request moves instead. `--skew-active` connections send it, spread over the server's CPUs until the skew and on the CPUs kept after it. See [Uneven cost](#uneven-cost-over-the-servers-cpus---skew-cost) |
 | `--skew-settle` | 10s | How long after the connections go quiet the second window opens (with `--skew` or `--skew-keep`) |
 | `--skew-cpus` | all | The server's CPUs, as a list like `0-31,64-95` (with `--skew`): readings of the CPU that answered a connection that name any other are left out |
+| `--session-rate` | | Sessions that come and go instead of a fixed fleet: new sessions a second for each step, comma-separated (`640,1590,2540`). Each step runs `--settle`, then a `-d` window; `-c` is the most open at once. Needs `--session-requests`. See [Sessions](#sessions---session-rate) |
+| `--session-requests` | | The requests a session sends: `n:w` (exactly n, weight w) and `lo-hi:w` (any of lo to hi alike), comma-separated (`1-9:20,25:15,26-99:25`); a weight left out is 1 |
+| `--session-think` | 0 | The time from a response to the session's next request: exponential with this mean (`250ms`), or a weighted mix of such (`10ms:50,2s:50`); 0 is none |
+| `--session-mix` | even | A weight for each template (`80,15,4,1`): a session draws one when it arrives and sends only that |
 | `--version` | | Print the version and exit |
 | `--clear-history` | | Clear saved run history and exit |
 
@@ -381,6 +385,77 @@ gcannon http://127.0.0.1:8080/ --raw get.raw,spin.raw -c 64000 -t 64 -d 10s --ra
 - **Each request's share of its rate.** The `Skew:` lines give each request's responses in both windows over what the window offered it (its connections, times their rate, times the window), and its p99, measured from when each request was due, as always with `--rate`. A server that falls behind on two CPUs answers fewer of the second request, and later.
 - `--json` adds a `cost` block to `skew`: `cpus_switched`, `connections_switched`, and `even` and `skewed`, one entry for each request with `responses`, `ratio`, `p50_us`, `p99_us` and `p999_us`. `cpus_quiet` and `connections_quiet` are 0, and every connection the server closed counts in `busy_closed_by_server`.
 
+### Sessions (`--session-rate`)
+
+```bash
+# Sessions arriving at 640, then 1590, then 2540 a second, each step settling
+# for 60 s and then measured for 30 s, up to 524288 open at once. A session
+# sends 1 to 200 requests, waits a think time after each response (half of
+# them short, like a page fetching its assets, half long, like a person
+# reading), and sends one of four requests all its life
+gcannon http://127.0.0.1:8080/ --raw home.raw,list.raw,search.raw,checkout.raw \
+    -c 524288 -t 64 -d 30s --settle 60s --session-rate 640,1590,2540 \
+    --session-requests 1-9:20,10-24:20,25:15,26-99:25,100:15,101-200:5 \
+    --session-think 10ms:50,2s:50 --session-mix 80,15,4,1 --ramp-p99 1s --addr-span 32
+```
+
+Every other mode opens a fleet of connections and keeps it for the whole run. A server in use sees clients come and go instead: connections keep arriving, each lives for its own number of requests, and some clients' requests cost far more than others'. A server that keeps each connection on the thread that accepted it can end up with its busiest clients on a few of its threads; one that moves work between threads evens them out. `--session-rate` sends that traffic.
+
+- **A session is one client on one connection.** It connects when it arrives and sends its first request at once. After each response it waits its think time, then sends the next, one request in flight at a time. After its last response it closes the connection (a FIN, not a reset) and is gone. Sessions keep arriving on their own; one that has ended is never reopened.
+- **Arrivals are a Poisson process** at each step's rate, split evenly over the threads. The steps run back to back and the arrivals never stop or pause between them: each step runs `--settle` (not measured, while the number of open sessions grows to its new level), then its `-d` window. A rate may repeat, `...,5720,5720,5720`, for several windows at the top: a long hold. A step at the same rate as the one before skips `--settle` (its sessions are already open) and opens its window at once.
+- **A session draws what it is when it arrives:** how many requests from `--session-requests` (`25:15` is exactly 25, with weight 15; `26-99:25` any of 26 to 99 alike, with weight 25), which template from `--session-mix` (a weight each, even without it; at most 64 templates), and after each response a think time from `--session-think` (exponential with the mean given, or a weighted mix of such: `10ms:50,2s:50`). A template's `{RAND}` placeholders still vary per request.
+- **`-c` is the most sessions open at once**, split over the threads. A session that arrives when every slot of its thread is taken is dropped and counted, and the window fails. A slot is about 3.5 KB, all of them allocated as the run starts: `-c 524288` is about 1.8 GB.
+- **Latency counts from when a request was due**: the first from the session's arrival, so its connect time is in it, as a user would see it; each later one from the end of its think time. A send gcannon itself made late counts its delay too, as with `--rate`. `--json` also gives each window's connect time (`connect_us`): from a session's arrival until its connection is up (and keyed, over `https://`).
+- **A server that closes a session's connection** (an idle timeout, a keep-alive limit) costs the session a new one, made when its next request is due, the way a browser does it. A request in flight on a connection that closes before any of its response came back is sent again at once on a new one if its method is idempotent (GET, HEAD, OPTIONS, TRACE, PUT, DELETE), as RFC 9112 §9.3.1 allows; `retried` counts those, and `reconnects` every new connection, the retries' included. A request lost a second time, a response cut off partway, or a lost request of another method (a POST) is a read error, and the session is given up (`failed`, like one that could not connect). A response with `Connection: close` ends the connection with no retry needed: nothing more is sent on it. A 408 with nothing asked (a server timing an idle connection out) closes the connection the same way, and one that crosses a request is not its answer: the server never had the request (RFC 9110 §15.5.9), so it is sent again on a new connection, whatever its method. A 408 to the request sent again counts as its answer.
+- **What fails a window:** sessions dropped, no responses, a session whose request went unanswered the whole window, a response with an unexpected status (`-s`), connect or read errors, and with `--ramp-p99`, p99 over it. A failing window is measured again straight away (no settle), up to `--ramp-tries` windows in all (2 by default), and the run stops after a step none of whose windows passed. The results are the passing window of the last step that passed, or the last window if none did; the exit code is 1 if none did.
+- **`--addr-span`** gives each new connection the next address in turn, per thread. **`--seed`** makes each thread's arrivals and sessions the same on every run with the same `-t`. `ulimit -n` has to cover `-c`, and as with `--idle`, keep the connections open to each address under about 14K with `--addr-span`. Every session ends with its own close, which leaves its port in `TIME_WAIT` for a minute: at 5,720 sessions a second that is about 343K sockets, past the kernel's limit (`net.ipv4.tcp_max_tw_buckets`, often 262,144), which then logs an overflow and closes the rest without one. Harmless, and over loopback Linux reuses `TIME_WAIT` ports for new connections (`net.ipv4.tcp_tw_reuse`, 2 by default).
+
+The step table prints as the run goes (on stderr with `--json`), a line per window: the step's rate, the sessions open as the window closed, req/s and latency over every request, each template's p99 when there are several, and reconnects, retries, drops and errors when there are any. Here against `tests/ramp_server.py --service-ms 1`, which answers one request at a time, 1 ms each, `--raw page.raw,search.raw -c 4096 -t 2 -d 5s --settle 5s --session-rate 50,100,200 --session-requests 1-4:60,10:40 --session-think 5ms:50,50ms:50 --session-mix 80,20 --ramp-p99 50ms`:
+
+```
+  Sessions:  50, 100, 200 new a second, each step 5s to settle, then a 5s window
+             requests 1-4:60,10:40; think 5ms:50,50ms:50; mix 80,20
+             a window fails on p99 over 50.00ms, as on drops, errors and silent sessions
+
+  Step      Rate      Open      Req/s       p50       p90       p99     p99.9  p99 by template
+     1        50         9        294    1.19ms    2.99ms    5.12ms    7.02ms  5.12ms/4.62ms
+     2       100        15        547    2.40ms    5.72ms    8.83ms   10.10ms  8.83ms/8.62ms
+     3       200       813        765  729.50ms  911.00ms  958.10ms  965.50ms  954.40ms/962.10ms   p99 over 50.00ms, measuring again
+     3       200     1.13K        762     1.17s     1.29s     1.31s     1.31s  1.31s/1.31s   p99 over 50.00ms
+  ...
+  Sessions:   passed up to 100 new a second (step 2, p99 8.83ms); at 200, p99 over 50.00ms
+```
+
+stderr marks each step's start and each window's edges, `gcannon: step 3 begins, 200 sessions/s`, `gcannon: step 3 window open, 200 sessions/s` and `gcannon: step 3 window closed` (a window measured again has a pair of its own, with the same step), for a harness that reads the server's own counters (CPU, memory) over exactly the windows. Every 5 s it adds a line of the timeline, what the interval brought:
+
+```
+gcannon: 25.0s, step 3: 434 open, 1.06K arrived, 639 done, 759 req/s, p50 254.60ms, p99 501.10ms
+```
+
+`--json` describes the results' window at the top level and adds a `sessions` block: the plan, every window measured and the timeline. From a two-step run (`--session-rate 50,100 --settle 1s -d 2s -c 1024`, the same templates and draws):
+
+```json
+  "sessions": {
+    "rates": [50, 100], "settle_sec": 1, "window_sec": 2,
+    "requests": [{"lo": 1, "hi": 4, "weight": 60}, {"lo": 10, "hi": 10, "weight": 40}],
+    "think": [{"mean_us": 5000, "weight": 50}, {"mean_us": 50000, "weight": 50}],
+    "mix": [80, 20], "max_open": 1024, "p99_max_us": 50000,
+    "stopped": "end", "max_rate": 100, "best": 1,
+    "steps": [
+      ...
+      {"step": 2, "rate": 100, "retry": false, "elapsed_sec": 2.001, "arrivals": 206, "dropped": 0, "completed": 212, "failed": 0, "open": 18, "silent": 0, "requests": 1163, "responses": 1168, "rps": 583.82, "latency_us": {"p50": 2738, "p90": 9501, "p99": 16700, "p999": 18900, "samples": 1168}, "connect_us": {"p50": 12, "p99": 82, "samples": 206}, "per_template": [{"responses": 873, "latency_us": {"p50": 2855, "p99": 16700, "p999": 19400}}, {"responses": 295, "latency_us": {"p50": 2337, "p99": 16700, "p999": 18400}}], "reconnects": 0, "retried": 0, "errors": {"connect": 0, "read": 0}, "status": {"2xx": 1168, "3xx": 0, "4xx": 0, "5xx": 0, "other": 0}, "pass": true, "fail": null}
+    ],
+    "timeline": [
+      {"t": 5.001, "step": 2, "open": 13, "arrivals": 345, "completed": 332, "rps": 393.72, "p50_us": 2115, "p99_us": 15800},
+      ...
+    ]
+  }
+```
+
+`stopped` is `end` when every step ran, else the failing step's reason (`p99`, `dropped`, `errors`, `status`, `responses` or `silent`), or `interrupted` after Ctrl-C. `max_rate` is the rate of the last step that passed (0 if none) and `best` the index in `steps` of the window the results describe (-1 if none passed). `p99_max_us` is `null` without `--ramp-p99`. `open` is the sessions open as the window closed and `silent` those whose request went unanswered all window; `completed` and `failed` count the sessions that ended in the window, `connect_us` the sessions that connected in it.
+
+`--session-rate` can't be combined with `--rate`, `-r`, `-p` above 1, `--ws`, `--idle`, `--ramp-up`, `--ramp`, `--ramp-step`, `--skew` and its options, `--tui`, `--connect-limit` or `--warmup-max`.
+
 ### HTTPS
 
 `https://` targets run over TLS 1.3. OpenSSL does the handshake, then the record keys go to kernel TLS (kTLS), which encrypts and decrypts on the socket itself. The io_uring hot path is the same as for `http://`, and every mode works over TLS: pipelining, `--raw`, placeholders, `-r` and `--ws`.
@@ -556,7 +631,7 @@ gcannon http://localhost:8080/ -c 512 -t 8 -d 10s --json
 }
 ```
 
-In WebSocket mode, additional `ws_upgrades` and `ws_frames` fields are included. `--rate` adds a `rate` block, `--idle` an `idle` block, `--ramp-up` and `--idle` a `timeline`, `--ramp-p99` a `ramp` block (see [Ramp to a p99 threshold](#ramp-to-a-p99-threshold---ramp-p99)), and `--skew` a `skew` block (see [Uneven load](#uneven-load-over-the-servers-cpus---skew)), with a `cost` block in it for `--skew-cost` (see [Uneven cost](#uneven-cost-over-the-servers-cpus---skew-cost)). Pipe to `jq` for filtering:
+In WebSocket mode, additional `ws_upgrades` and `ws_frames` fields are included. `--rate` adds a `rate` block, `--idle` an `idle` block, `--ramp-up` and `--idle` a `timeline`, `--ramp-p99` a `ramp` block (see [Ramp to a p99 threshold](#ramp-to-a-p99-threshold---ramp-p99)), `--skew` a `skew` block (see [Uneven load](#uneven-load-over-the-servers-cpus---skew)), with a `cost` block in it for `--skew-cost` (see [Uneven cost](#uneven-cost-over-the-servers-cpus---skew-cost)), and `--session-rate` a `sessions` block (see [Sessions](#sessions---session-rate)). Pipe to `jq` for filtering:
 
 ```bash
 gcannon http://localhost:8080/ -c 512 -t 8 -d 5s --json | jq '.rps'
@@ -584,11 +659,16 @@ main thread
   --ramp-up, --idle: at each interval have the workers copy their stats out
               and zero them, and print a line; the workers open the rest of
               the connections over the ramp
+  --session-rate: per step, set the rate sessions arrive at; every 5 s and at
+              each window's edges have the workers copy their stats out and
+              zero them; a window is the copies inside it
   join, aggregate stats, print
 
 worker thread
   io_uring ring + provided buffer ring
   for each connection: connect -> send(pipeline) -> recv -> count -> refill -> [reconnect]
+  --session-rate (session_loop): sessions arrive -> connect -> send -> recv -> think
+              -> send ... -> close after the last response
   at the end: shutdown(SHUT_RD) wakes every pending recv, reap, close its connections
 ```
 

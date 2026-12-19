@@ -185,7 +185,7 @@ else
     fail "per-template" "64: $n64, 65: $n65, text: $(grep -c Per-template <<<"$t65")"
 fi
 out="$(gc "http://127.0.0.1:1/" --raw-dir "$TMP/d65" --per-tpl-latency -c 4 -t 1 -d 1s 2>&1)"; rc=$?
-if (( rc != 0 )) && grep -qF "per-tpl-latency takes at most 64 templates (got 65)" <<<"$out"; then
+if (( rc != 0 )) && grep -qF "per-template latency takes at most 64 templates (got 65)" <<<"$out"; then
     pass "tpl-latency 65" "$(head -1 <<<"$out")"
 else
     fail "tpl-latency 65" "rc=$rc $(head -1 <<<"$out")"
