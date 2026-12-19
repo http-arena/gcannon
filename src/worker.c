@@ -1172,6 +1172,8 @@ void worker_destroy(worker_t *w)
     io_uring_queue_exit(&w->ring);
     free(w->buf_slab);
     free(w->conns);
+    free(w->ws_upgrade_buf);
+    free(w->ws_frame_buf);
     free(w->stats.tpl_latency);
     free(w->pace_heap);
     free(w->look_cpu);
