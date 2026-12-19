@@ -225,12 +225,8 @@ static int start_connect(worker_t *w, const int conn_idx)
 static void connect_fill(worker_t *w)
 {
     const int limit = w->connect_limit > 0 ? w->connect_limit : INT_MAX;
-    while (w->connect_inflight < limit && *w->running) {
-        int idx;
-        if (w->connect_next < w->conn_target)
-            idx = w->connect_next++;
-        else
-            break;
+    while (w->connect_inflight < limit && *w->running && w->connect_next < w->conn_target) {
+        const int idx = w->connect_next++;
         if (start_connect(w, idx)) {
             w->conns[idx].holds_slot = 1;
             w->connect_inflight++;
