@@ -4,7 +4,7 @@
 
 #define GCANNON_VERSION "0.17.0"
 
-/* ── User-data packing (64-bit: [kind:16][gen:16][conn_idx:32]) ───── */
+/* An io_uring user_data, 64 bits: [kind:16][gen:16][conn_idx:32] */
 
 typedef enum { UD_CONNECT = 1, UD_RECV = 2, UD_SEND = 3, UD_CANCEL = 4,
                UD_POLL = 5 /* TLS handshake readiness */ } ud_kind_t;
@@ -13,8 +13,6 @@ typedef enum { UD_CONNECT = 1, UD_RECV = 2, UD_SEND = 3, UD_CANCEL = 4,
 #define UD_KIND(ud)              ((ud_kind_t)((ud) >> 48))
 #define UD_GEN(ud)               ((uint16_t)(((ud) >> 32) & 0xFFFF))
 #define UD_IDX(ud)               ((int)((ud) & 0xFFFFFFFF))
-
-/* ── Tunables ─────────────────────────────────────────────────────── */
 
 #define RING_ENTRIES          4096
 #define BUF_RING_ENTRIES      4096

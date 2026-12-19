@@ -30,8 +30,6 @@ $(BUILDDIR):
 clean:
 	rm -rf $(BUILDDIR) $(BIN)
 
-# ── tests ───────────────────────────────────────────────────────────
-
 TESTDIR   = tests
 TEST_SRC  = $(TESTDIR)/test_http_parser.c src/http.c external/picohttpparser/picohttpparser.c
 TEST_BIN  = $(BUILDDIR)/test_http_parser

@@ -3,8 +3,6 @@
 #include <stdio.h>
 #include <stdlib.h>
 
-/* ── Parser ────────────────────────────────────────────────────────── */
-
 void ws_parser_reset(ws_parser_t *p)
 {
     memset(p, 0, sizeof(*p));
@@ -91,8 +89,6 @@ int ws_parse_frames(ws_parser_t *p, const uint8_t *data, int len)
     return p->completed_count;
 }
 
-/* ── Frame builder ─────────────────────────────────────────────────── */
-
 int ws_build_frame(uint8_t *out, const uint8_t *payload, int payload_len)
 {
     int pos = 0;
@@ -125,8 +121,6 @@ int ws_build_frame(uint8_t *out, const uint8_t *payload, int payload_len)
 
     return pos;
 }
-
-/* ── Upgrade request builder ───────────────────────────────────────── */
 
 int ws_build_upgrade_request(char *out, int buf_size,
                              const char *host, int port, const char *path)

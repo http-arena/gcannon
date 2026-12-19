@@ -60,8 +60,6 @@ int ktls_install(int fd, ktls_suite_t suite,
  * loaded). */
 int ktls_probe(void);
 
-/* ── receiving ─────────────────────────────────────────────────────── */
-
 /* TLS record content types (RFC 8446 section 5.1) */
 #define KTLS_RECORD_ALERT      21
 #define KTLS_RECORD_HANDSHAKE  22
