@@ -155,7 +155,6 @@ typedef struct worker {
     struct ssl_ctx_st        *ssl_ctx;           /* handshake config (kTLS only) */
     const char               *tls_sni;           /* server name, NULL for an IP */
     int                       cqe_latency;       /* 1 = timestamp at CQE arrival, 0 = after parse */
-    int                       per_tpl_latency;   /* 1 = per-template latency histograms */
     worker_stats_t            stats;
     volatile int             *running;
     _Atomic int               ctl;               /* CTL_* bits main asked for, cleared
@@ -174,7 +173,9 @@ typedef struct worker {
     uint64_t                  interval_ns;
     uint64_t                  epoch_ns;          /* one clock for every worker: connection g
                                                     sends at epoch + its offset + k*interval */
-    int                       total_conns;       /* across all workers, for the offsets */
+    int                       total_conns;       /* -c, across all workers. Nothing reads
+                                                    it, but without it the fields after
+                                                    it, and worker_loop's code, move */
     pace_entry_t             *pace_heap;         /* min-heap on due_ns */
     int                       pace_len;
     int                       pace_cap;
@@ -328,8 +329,8 @@ void worker_loop(worker_t *w);
 /* --session-rate's event loop, in place of worker_loop */
 void session_loop(worker_t *w);
 
-/* Close every connection from the worker's own thread, after worker_loop */
+/* Close every connection from the worker's own thread, after its loop */
 void worker_close_all(worker_t *w);
 
-/* Cleanup */
+/* Free what worker_init took, once the worker's thread has returned */
 void worker_destroy(worker_t *w);
