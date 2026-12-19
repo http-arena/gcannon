@@ -35,10 +35,10 @@ TEST_SRC  = $(TESTDIR)/test_http_parser.c src/http.c external/picohttpparser/pic
 TEST_BIN  = $(BUILDDIR)/test_http_parser
 RING_TEST_BIN = $(BUILDDIR)/test_buf_ring
 
-$(TEST_BIN): $(TEST_SRC) | $(BUILDDIR)
+$(TEST_BIN): $(TEST_SRC) include/http.h | $(BUILDDIR)
 	$(CC) $(CFLAGS) -o $@ $(TEST_SRC)
 
-$(RING_TEST_BIN): $(TESTDIR)/test_buf_ring.c src/worker_internal.h include/worker.h include/constants.h | $(BUILDDIR)
+$(RING_TEST_BIN): $(TESTDIR)/test_buf_ring.c src/worker_internal.h $(wildcard include/*.h) | $(BUILDDIR)
 	$(CC) $(CFLAGS) -o $@ $< $(LDFLAGS)
 
 KTLS_TEST_SRC = $(TESTDIR)/test_ktls.c src/ktls.c
