@@ -39,6 +39,15 @@ void format_bytes(char *buf, size_t sz, double bytes_per_sec)
         snprintf(buf, sz, "%.0fB/s", bytes_per_sec);
 }
 
+/* "  <label>: a,b,c" */
+static void print_counts(const char *label, const uint64_t *counts, const int n)
+{
+    printf("  %s: ", label);
+    for (int i = 0; i < n; i++)
+        printf("%s%lu", i ? "," : "", counts[i]);
+    printf("\n");
+}
+
 void stats_print(const worker_stats_t *s, double elapsed_sec, int num_templates,
                  int ws_mode)
 {
@@ -99,18 +108,8 @@ void stats_print(const worker_stats_t *s, double elapsed_sec, int num_templates,
     /* Past MAX_TRACKED_TEMPLATES the run is one workload over many bodies,
        and nothing is counted per template */
     if (num_templates > 1 && num_templates <= MAX_TRACKED_TEMPLATES) {
-        printf("  Per-template: ");
-        for (int i = 0; i < num_templates; i++) {
-            if (i > 0) printf(",");
-            printf("%lu", s->tpl_responses[i]);
-        }
-        printf("\n");
-        printf("  Per-template-ok: ");
-        for (int i = 0; i < num_templates; i++) {
-            if (i > 0) printf(",");
-            printf("%lu", s->tpl_responses_2xx[i]);
-        }
-        printf("\n");
+        print_counts("Per-template", s->tpl_responses, num_templates);
+        print_counts("Per-template-ok", s->tpl_responses_2xx, num_templates);
     }
 
     if (s->tpl_latency && num_templates > 1) {
@@ -228,7 +227,6 @@ void stats_print_json(const worker_stats_t *s, double elapsed_sec,
         printf("  \"connections_active\": %lu", s->conns_active);
     }
 
-    /* --ramp-p99 only, like the rate block */
     if (ramp)
         ramp_print_json(ramp);
     if (timeline)
