@@ -1,5 +1,7 @@
 /* Exercise the private production helper without requiring an io_uring fd. */
-#include "../src/worker.c"
+#include "../src/worker_internal.h"
+
+#include <stdio.h>
 
 static int failures;
 

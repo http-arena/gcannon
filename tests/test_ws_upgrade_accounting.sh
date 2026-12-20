@@ -4,11 +4,11 @@
 #
 # It used to be tallied into status_2xx..status_other. Two things went wrong:
 #
-#   * In WebSocket mode status_2xx IS the frame count — stats_print reports it
+#   * In WebSocket mode status_2xx IS the frame count — report_text reports it
 #     as "WS frames" — so refusals inflated the frame total above the number of
 #     frames actually received.
-#   * main.c computes `unexpected = responses - status_2xx` in uint64_t when
-#     the expected status is 2xx. A refusal carrying a 2xx pushes status_2xx
+#   * unexpected_responses (stats.c) computes `responses - status_2xx` in
+#     uint64_t when the expected status is 2xx. A refusal carrying a 2xx pushes status_2xx
 #     above responses, so that subtraction wrapped and printed
 #     "WARNING: 18446744073709547245/8751460 responses (210784761327933.2%)".
 #
@@ -22,7 +22,7 @@ set -uo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(dirname "$HERE")"
-GCANNON="$ROOT/gcannon"
+GCANNON="${GCANNON:-$ROOT/gcannon}"
 
 if [[ ! -x "$GCANNON" ]]; then
     echo "error: $GCANNON not built — run 'make' first" >&2
@@ -70,7 +70,7 @@ if ! start_ws refuse --refuse-every 2 --refuse-status "200 OK"; then
     echo "    FAIL  refusing server never started"
     failures=$((failures + 1))
 else
-    json="$(HOME="$TMP" "$GCANNON" "http://127.0.0.1:$PORT/ws" --ws \
+    json="$("$GCANNON" "http://127.0.0.1:$PORT/ws" --ws \
                 -c 8 -t 2 -p 1 -d 3s -r 20 --json 2>/dev/null)"
 
     if [[ -z "$json" ]]; then
@@ -103,7 +103,7 @@ print("%s\t%s\t%s\t%s" % (resp, ok2, fail, "; ".join(bad)))
     fi
 
     # The human-readable warning must stay believable, never wrap to ~2^64.
-    out="$(HOME="$TMP" "$GCANNON" "http://127.0.0.1:$PORT/ws" --ws \
+    out="$("$GCANNON" "http://127.0.0.1:$PORT/ws" --ws \
                -c 8 -t 2 -p 1 -d 3s -r 20 2>&1)"
     warn="$(grep -o 'WARNING: [0-9]*/[0-9]* responses' <<<"$out")"
     if [[ -n "$warn" ]]; then
@@ -127,7 +127,7 @@ if ! start_ws plain; then
     echo "    FAIL  echo server never started"
     failures=$((failures + 1))
 else
-    json="$(HOME="$TMP" "$GCANNON" "http://127.0.0.1:$PORT/ws" --ws \
+    json="$("$GCANNON" "http://127.0.0.1:$PORT/ws" --ws \
                 -c 8 -t 2 -p 1 -d 3s --json 2>/dev/null)"
     result="$(printf '%s' "$json" | python3 -c '
 import json, sys
@@ -147,6 +147,42 @@ print("%s\t%s\t%s" % (resp, up, "; ".join(bad)))
     else
         printf '    FAIL  clean echo         responses=%-9s upgrades=%s\n' "$resp" "$up"
         printf '          %s\n' "$problems"
+        failures=$((failures + 1))
+    fi
+fi
+
+# ── a long --ws-msg: its frame was built in 256 bytes on the stack ──
+msg="$(printf 'm%.0s' $(seq 1 1000))"
+if ! start_ws long --payload 1000; then
+    echo "    FAIL  long-message server never started"
+    failures=$((failures + 1))
+else
+    json="$("$GCANNON" "http://127.0.0.1:$PORT/ws" --ws-msg "$msg" \
+                -c 2 -t 1 -p 2 -d 1s --json 2>/dev/null)"
+    rc=$?
+    resp="$(printf '%s' "$json" | python3 -c 'import json, sys; print(json.load(sys.stdin)["responses"])' 2>/dev/null)"
+    if [[ $rc -eq 0 && "${resp:-0}" -gt 0 ]]; then
+        printf '    ok    long message       1000 bytes, responses=%s\n' "$resp"
+    else
+        printf '    FAIL  long message       1000 bytes: rc=%s responses=%s\n' "$rc" "${resp:-none}"
+        failures=$((failures + 1))
+    fi
+fi
+
+# ── a long path: the upgrade request was sent from a 1024-byte buffer ──
+path="/$(printf 'p%.0s' $(seq 1 1000))"
+if ! start_ws longpath; then
+    echo "    FAIL  long-path server never started"
+    failures=$((failures + 1))
+else
+    json="$("$GCANNON" "http://127.0.0.1:$PORT$path" --ws \
+                -c 2 -t 1 -d 1s --warmup-max 2s --json 2>/dev/null)"
+    rc=$?
+    resp="$(printf '%s' "$json" | python3 -c 'import json, sys; print(json.load(sys.stdin)["responses"])' 2>/dev/null)"
+    if [[ $rc -eq 0 && "${resp:-0}" -gt 0 ]]; then
+        printf '    ok    long path          1001 bytes, responses=%s\n' "$resp"
+    else
+        printf '    FAIL  long path          1001 bytes: rc=%s responses=%s\n' "$rc" "${resp:-none}"
         failures=$((failures + 1))
     fi
 fi

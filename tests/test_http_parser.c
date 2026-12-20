@@ -1,5 +1,6 @@
 /*
- * Unit tests for http_parse_responses().
+ * Unit tests for http_parse_responses() and its --session-rate twin,
+ * http_parse_responses_close().
  *
  * The interesting cases here are recv-boundary splits. gcannon feeds the
  * parser whatever a single multishot recv happened to deliver, so every byte
@@ -526,6 +527,47 @@ static void test_class_tallies_reset_per_call(void)
           "double-counted into worker stats", p.cls_2xx);
 }
 
+/* ── tests: Connection: close (--session-rate) ─────────────────────── */
+
+static void test_connection_close(void)
+{
+    begin("connection close: noted from the headers, whatever the case or the split");
+
+    static const struct { const char *resp; int want; } cases[] = {
+        { "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 2\r\n\r\nok", 1 },
+        { "HTTP/1.1 200 OK\r\nconnection: Close\r\nContent-Length: 2\r\n\r\nok", 1 },
+        { "HTTP/1.1 200 OK\r\nConnection: keep-alive, close\r\nContent-Length: 0\r\n\r\n", 1 },
+        { "HTTP/1.1 200 OK\r\nConnection: close\r\nTransfer-Encoding: chunked\r\n\r\n"
+          "2\r\nok\r\n0\r\n\r\n", 1 },
+        { "HTTP/1.1 200 OK\r\nConnection: keep-alive\r\nContent-Length: 2\r\n\r\nok", 0 },
+        { "HTTP/1.1 200 OK\r\nX-Note: close\r\nContent-Length: 2\r\n\r\nok", 0 },
+    };
+    for (size_t k = 0; k < sizeof(cases) / sizeof(cases[0]); k++) {
+        const char *r = cases[k].resp;
+        const int len = (int)strlen(r);
+        /* whole, then split at every byte offset */
+        for (int cut = 0; cut < len; cut++) {
+            http_parser_t p;
+            http_parser_reset(&p);
+            int close = 0, got = 0;
+            if (cut > 0)
+                got += http_parse_responses_close(&p, (const uint8_t *)r, cut, &close);
+            got += http_parse_responses_close(&p, (const uint8_t *)r + cut, len - cut, &close);
+            char a[256];
+            CHECK(got == 1 && close == cases[k].want && parser_is_pristine(&p),
+                  "\"%s\" split at %d: got %d responses, close %d (want 1, %d)",
+                  esc(r, len, a, sizeof(a)), cut, got, close, cases[k].want);
+        }
+    }
+
+    /* every other mode's parser takes the same response the same way */
+    http_parser_t p;
+    http_parser_reset(&p);
+    const char *r = cases[0].resp;
+    CHECK(http_parse_responses(&p, (const uint8_t *)r, (int)strlen(r)) == 1 &&
+          parser_is_pristine(&p), "http_parse_responses on a Connection: close response");
+}
+
 /* ── tests: unrecoverable failures ─────────────────────────────────── */
 
 static void test_malformed_returns_error(void)
@@ -582,6 +624,8 @@ int main(void)
     test_pipelined_batch();
     test_status_classification();
     test_class_tallies_reset_per_call();
+
+    test_connection_close();
 
     test_malformed_returns_error();
     test_oversized_headers_return_error();

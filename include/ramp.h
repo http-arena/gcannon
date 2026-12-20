@@ -1,0 +1,61 @@
+#pragma once
+
+#include <stddef.h>
+#include <stdint.h>
+
+#include "stats.h"
+
+struct run;
+
+typedef struct ramp_plan {
+    uint64_t p99_us;          /* the threshold; 0 = no ramp */
+    int      start;           /* the first step's connections */
+    double   factor;          /* x<factor> multiplies each step's connections... */
+    int      increment;       /* ...or +<n> adds to them (factor is then 0) */
+    int      tries;           /* --ramp-tries: the windows a failing step may take,
+                                 and the last step, at -c, always takes */
+} ramp_plan_t;
+
+/* --ramp-p99: how a step's window went. A step passes on RAMP_OK; anything
+   else fails it, checked in this order. The last three only end the ramp.
+   --session-rate's steps fail the same ways, where they apply. */
+typedef enum {
+    RAMP_OK = 0,
+    RAMP_SOCKETS,       /* connections that could not get a socket */
+    RAMP_SETUP,         /* connections not set up within --warmup-max */
+    RAMP_DROPPED,       /* connections the server closed (not counted with -r);
+                           with --session-rate, sessions with no free slot */
+    RAMP_RESPONSES,     /* no responses at all */
+    RAMP_SILENT,        /* connections with no response all window */
+    RAMP_STATUS,        /* responses with an unexpected status */
+    RAMP_ERRORS,        /* connect or read errors, refused WebSocket upgrades */
+    RAMP_P99,           /* p99 over the threshold */
+    RAMP_CEILING,       /* every step passed, up to -c */
+    RAMP_INTERRUPTED,   /* Ctrl-C */
+    RAMP_END,           /* --session-rate: every step passed */
+} ramp_verdict_t;
+
+typedef struct ramp_result {
+    struct ramp_step *steps;      /* every window measured, in order */
+    int               num_steps;
+    int               best;       /* the best window (lowest p99) of the last step
+                                     that passed, -1 if none did */
+    ramp_verdict_t    stop;       /* why the ramp ended */
+} ramp_result_t;
+
+/* The word --json reports for a verdict */
+const char *ramp_verdict_name(ramp_verdict_t v);
+/* Why a window failed, for the verdicts --ramp-p99 and --session-rate
+   describe alike: no responses, unexpected statuses, errors, p99. "" for the
+   others, which each describes in its own words. */
+void ramp_verdict_describe(char *buf, size_t sz, ramp_verdict_t v, uint64_t unexpected,
+                           uint64_t errors, uint64_t p99_max_us);
+
+/* The plan for the banner, the outcome after the results, and the JSON block */
+void ramp_print_plan(const struct run *r);
+void ramp_print_result(const struct run *r);
+void ramp_print_json(const struct run *r);
+
+/* --ramp-p99's steps: the stats the results describe, total or alt, or NULL
+   when Ctrl-C came before the first window */
+const worker_stats_t *ramp_run(struct run *r, worker_stats_t *alt);

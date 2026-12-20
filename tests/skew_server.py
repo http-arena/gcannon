@@ -13,7 +13,9 @@ one of them, and it stays there.
 --log FILE          append "<wall clock, ns> <path>" for every request, from
                     every process
 --idle-timeout S    close a connection that has had no request for S seconds
---max-requests K    close a connection once it has been answered K times
+--close-on-signal S once SIGUSR1 comes, close every connection at its first
+                    answer S seconds later (a test sends it as gcannon's skewed
+                    window opens, so the closes land inside the window)
 
 GET /spin?us=N holds the process for N microseconds before it answers, the
 way a CPU-heavy handler holds an event loop (--skew-cost's second request).
@@ -52,9 +54,13 @@ def listener(port):
     return s
 
 
-async def serve(socks, idle_timeout, max_requests, log):
+async def serve(socks, idle_timeout, close_on_signal, log):
+    close_at = [0.0]   # 0 until SIGUSR1
+    if close_on_signal:
+        asyncio.get_running_loop().add_signal_handler(
+            signal.SIGUSR1, lambda: close_at.__setitem__(0, time.monotonic() + close_on_signal))
+
     async def handle(reader, writer):
-        answered = 0
         try:
             while True:
                 if idle_timeout > 0:
@@ -65,8 +71,7 @@ async def serve(socks, idle_timeout, max_requests, log):
                     log.write(b"%d %s\n" % (time.time_ns(), head.split(b" ", 2)[1]))
                 spin(head)
                 writer.write(OK)
-                answered += 1
-                if max_requests and answered >= max_requests:
+                if close_at[0] and time.monotonic() >= close_at[0]:
                     await writer.drain()
                     break
         except (asyncio.IncompleteReadError, asyncio.TimeoutError, ConnectionError,
@@ -80,7 +85,7 @@ async def serve(socks, idle_timeout, max_requests, log):
     await asyncio.Event().wait()
 
 
-def child(cpu, port, listeners, idle_timeout, max_requests, log_path, ready):
+def child(cpu, port, listeners, idle_timeout, close_on_signal, log_path, ready):
     os.sched_setaffinity(0, {cpu})
     socks = [listener(port) for _ in range(listeners)]
     for sock in socks:
@@ -88,16 +93,17 @@ def child(cpu, port, listeners, idle_timeout, max_requests, log_path, ready):
     os.write(ready, b"1")
     os.close(ready)
     signal.signal(signal.SIGTERM, lambda *_: os._exit(0))
+    signal.signal(signal.SIGUSR1, signal.SIG_IGN)   # serve takes it with --close-on-signal
     # O_APPEND and one write a line: the processes' lines never interleave
     log = open(log_path, "ab", buffering=0) if log_path else None
-    asyncio.run(serve(socks, idle_timeout, max_requests, log))
+    asyncio.run(serve(socks, idle_timeout, close_on_signal, log))
 
 
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--procs", type=int, default=4)
     ap.add_argument("--idle-timeout", type=float, default=0.0)
-    ap.add_argument("--max-requests", type=int, default=0)
+    ap.add_argument("--close-on-signal", type=float, default=0.0)
     ap.add_argument("--weights", default="")
     ap.add_argument("--log", default="")
     args = ap.parse_args()
@@ -118,7 +124,7 @@ def main():
         if pid == 0:
             os.close(r)
             child(cpu, port, weights[k] if k < len(weights) else 1,
-                  args.idle_timeout, args.max_requests, args.log, w)
+                  args.idle_timeout, args.close_on_signal, args.log, w)
             os._exit(0)
         kids.append(pid)
     os.close(w)
@@ -138,8 +144,16 @@ def main():
                 pass
         sys.exit(0)
 
+    def forward(*_):
+        for pid in kids:
+            try:
+                os.kill(pid, signal.SIGUSR1)
+            except ProcessLookupError:
+                pass
+
     signal.signal(signal.SIGTERM, stop)
     signal.signal(signal.SIGINT, stop)
+    signal.signal(signal.SIGUSR1, forward)
     print("PORT %d CPUS %s" % (port, ",".join(map(str, cpus))), flush=True)
     while True:
         signal.pause()

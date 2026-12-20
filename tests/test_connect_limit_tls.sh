@@ -91,7 +91,7 @@ if [[ -z "$PORT" ]]; then
 fi
 
 # Only the count before the first handshake finishes is checked, not the run.
-HOME="$TMP" "$GCANNON" "https://127.0.0.1:$PORT/" -c "$CONNS" -t "$THREADS" -d 1s \
+"$GCANNON" "https://127.0.0.1:$PORT/" -c "$CONNS" -t "$THREADS" -d 1s \
     --connect-limit "$LIMIT" --warmup-max 20s >/dev/null 2>"$TMP/run.err"
 
 pending="$(awk '/^PENDING_MAX /{print $2; exit}' "$TMP/server.out")"

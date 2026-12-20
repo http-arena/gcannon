@@ -1,0 +1,416 @@
+#define _GNU_SOURCE
+#include <arpa/inet.h>
+#include <fcntl.h>
+#include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+#include "run.h"
+#include "constants.h"
+#include "report.h"
+#include "templates.h"
+#include "ws.h"
+
+volatile int g_running = 1;
+
+static void sigint_handler(int sig)
+{
+    (void)sig;
+    g_running = 0;
+}
+
+/* Whether a is later than b */
+static int after(const struct timespec *a, const struct timespec *b)
+{
+    return a->tv_sec > b->tv_sec || (a->tv_sec == b->tv_sec && a->tv_nsec > b->tv_nsec);
+}
+
+/* Seconds from a to b */
+static double secs(const struct timespec *a, const struct timespec *b)
+{
+    return (b->tv_sec - a->tv_sec) + (b->tv_nsec - a->tv_nsec) / 1e9;
+}
+
+static void *worker_thread(void *arg)
+{
+    thread_ctx_t *ctx = arg;
+    worker_init(&ctx->worker);
+    if (ctx->worker.sess_plan)
+        session_loop(&ctx->worker);
+    else
+        worker_loop(&ctx->worker);
+    worker_close_all(&ctx->worker);
+    return NULL;
+}
+
+/* Grow this process's file table to hold n descriptors, so nothing has to
+   later. It never shrinks. Past the limit (ulimit -n) the call fails, and so
+   does nothing. */
+static void reserve_files(const int n)
+{
+    const int fd = open("/dev/null", O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return;
+    const int high = fcntl(fd, F_DUPFD_CLOEXEC, n);
+    if (high >= 0) close(high);
+    close(fd);
+}
+
+static void print_banner(const run_t *r)
+{
+    const options_t *o = r->o;
+    const char *sep = " [";
+    printf("gcannon v%s", GCANNON_VERSION);
+    if (o->ws_mode)         { printf("%sWS", sep);  sep = ", "; }
+    if (o->cqe_latency)     { printf("%sCQE", sep); sep = ", "; }
+    if (o->per_tpl_latency) { printf("%sTPL", sep); sep = ", "; }
+    printf("%s\n", *sep == ',' ? "]" : "");
+    printf("  Target:    %s:%d%s\n", o->host, o->port, o->path);
+    if (o->tls)
+        printf("  TLS:       1.3 via kernel TLS (certificate not verified)\n");
+    printf("  Threads:   %d\n", o->num_threads);
+    printf("  Conns:     %s%d (%.0f/thread)\n", o->ramp.p99_us || o->sess_on ? "up to " : "",
+           o->num_connections, (double)o->num_connections / o->num_threads);
+    printf("  Pipeline:  %d\n", o->pipeline_depth);
+    if (o->requests_per_conn > 0)
+        printf("  Req/conn:  %d\n", o->requests_per_conn);
+    else if (!o->sess_on)
+        printf("  Req/conn:  unlimited (keep-alive)\n");
+    if (r->num_templates > 1)
+        printf("  Templates: %d\n", r->num_templates);
+    printf("  Expected:  %d\n", o->expected_status);
+    if (!o->sess_on)   /* the Sessions line has the windows */
+        printf("  Duration:  %ds%s\n", o->duration_sec, o->ramp.p99_us ? " per step"
+                                                  : o->skew_on ? " each, even then skewed" : "");
+    if (o->addr_span > 1) {
+        char first[INET_ADDRSTRLEN], last[INET_ADDRSTRLEN];
+        inet_ntop(AF_INET, &o->addrs[0].sin_addr, first, sizeof(first));
+        inet_ntop(AF_INET, &o->addrs[o->addr_span - 1].sin_addr, last, sizeof(last));
+        printf("  Addresses: %s - %s (%d)\n", first, last, o->addr_span);
+    }
+    if (o->rate > 0)
+        printf("  Rate:      %.0f req/s, one request per connection every %.3fs%s\n",
+               o->rate, o->interval_ns / 1e9,
+               o->no_catch_up ? ", missed ones skipped" : "");
+    if (o->ramp.p99_us)
+        ramp_print_plan(r);
+    if (o->skew_on)
+        skew_print_plan(r);
+    if (o->sess_on)
+        sess_print_plan(r);
+    printf("\n");
+}
+
+void run_start(run_t *r, const options_t *o, request_tpl_t *templates, const int num_templates)
+{
+    memset(r, 0, sizeof(*r));
+    r->o             = o;
+    r->templates     = templates;
+    r->num_templates = num_templates;
+    r->conns         = o->num_connections;
+    r->rate          = o->rate;
+    if (!o->json_mode)
+        print_banner(r);
+
+    signal(SIGINT, sigint_handler);
+    signal(SIGPIPE, SIG_IGN);
+
+    /* --session-rate opens connections inside the measured window, and the
+       kernel grows the file table as they do: with several threads sharing it,
+       that waits out an RCU grace period, 5-15 ms at each power of two, inside
+       a worker. Grow it once now, while there is one thread. */
+    if (o->sess_on)
+        reserve_files(o->num_connections + o->num_threads * 4 + 64);
+
+    const int num_threads = o->num_threads;
+    r->ctxs = xcalloc(num_threads, sizeof(thread_ctx_t));
+
+    struct timespec epoch_ts;
+    clock_gettime(CLOCK_MONOTONIC, &epoch_ts);
+    const uint64_t epoch_ns = (uint64_t)epoch_ts.tv_sec * 1000000000ULL + (uint64_t)epoch_ts.tv_nsec;
+
+    /* --ws: the upgrade request, and -p copies of the frame, which every worker
+       sends. A frame is at most 14 bytes longer than its message. */
+    int upgrade_len = 0, frame_len = 0;
+    if (o->ws_mode) {
+        upgrade_len = ws_build_upgrade_request(NULL, 0, o->host, o->port, o->path);
+        r->ws_upgrade = xcalloc(upgrade_len + 1, 1);
+        ws_build_upgrade_request(r->ws_upgrade, upgrade_len + 1, o->host, o->port, o->path);
+        const int len = (int)strlen(o->ws_message);
+        r->ws_frames = xcalloc((size_t)(len + 14) * o->pipeline_depth, 1);
+        frame_len = ws_build_frame(r->ws_frames, (const uint8_t *)o->ws_message, len);
+        for (int i = 1; i < o->pipeline_depth; i++)
+            memcpy(r->ws_frames + i * frame_len, r->ws_frames, frame_len);
+    }
+
+    /* Each thread's share of the connections, -c split as evenly as it goes */
+    int conn_offset = 0;
+    for (int i = 0; i < num_threads; i++) {
+        const int conns = thread_share(o->num_connections, num_threads, i);
+        thread_ctx_t *ctx = &r->ctxs[i];
+        ctx->worker = (worker_t){
+            .id = i, .server_addrs = o->addrs, .num_addrs = o->addr_span,
+            .templates = templates, .num_templates = num_templates,
+            .pipeline_depth = o->pipeline_depth,
+            .num_conns = conns, .conn_offset = conn_offset,
+            .requests_per_conn = o->requests_per_conn, .expected_status = o->expected_status,
+            .ws_mode = o->ws_mode, .ws_upgrade_buf = r->ws_upgrade, .ws_upgrade_len = upgrade_len,
+            .ws_frame_buf = r->ws_frames, .ws_frame_len = frame_len,
+            .recv_buf_size = o->recv_buf_size, .cqe_latency = o->cqe_latency,
+            .stats.num_tpl_latency = o->per_tpl_latency && num_templates > 1 ? num_templates : 0,
+            .ktls = o->tls, .tls_sni = o->tls_sni,
+            .interval_ns = o->interval_ns, .epoch_ns = epoch_ns,
+            .total_conns = o->num_connections, .connect_limit = o->connect_limit,
+            .conn_target = o->ramp.p99_us ? thread_share(o->ramp.start, num_threads, i) : conns,
+            .ramp_p99_us = o->ramp.p99_us,
+            .spread_slots = o->ramp.p99_us && o->interval_ns > 0,
+            .skew_looks = o->skew_on ? SKEW_LOOKS : 0,
+            .cost_heavy = o->skew_cost ? o->skew_active : 0,
+            .cost_total = o->skew_cost ? o->num_connections : 0,
+            .seed = o->seed, .seed_set = o->seed_set, .no_catch_up = o->no_catch_up,
+            .sess_plan = o->sess_on ? &o->sess_plan : NULL, .running = &g_running,
+            .window_ns = o->sess_on ? (uint64_t)o->duration_sec * 1000000000ULL : 0,
+        };
+        conn_offset += conns;
+        pthread_create(&ctx->thread, NULL, worker_thread, ctx);
+    }
+
+    if (o->per_tpl_latency && num_templates > 1) {
+        r->total.tpl_latency = xcalloc(num_templates, sizeof(latency_hist_t));
+        r->total.num_tpl_latency = num_templates;
+    }
+}
+
+/* Stop the workers and wait for them; what they hold stays to be read */
+static void run_join(run_t *r)
+{
+    g_running = 0;
+    for (int i = 0; i < r->o->num_threads; i++)
+        pthread_join(r->ctxs[i].thread, NULL);
+}
+
+/* --ramp-p99 and --session-rate: windows step by step, and the results are
+   one of them. -1 to report them, or else the exit code. */
+int run_steps(run_t *r)
+{
+    /* Each window's merged stats land in total or alt, in turns */
+    worker_stats_t *alt = stats_new(r->total.num_tpl_latency);
+    const worker_stats_t *shown = r->o->sess_on ? sess_run(r, alt) : ramp_run(r, alt);
+    if (shown && shown != &r->total)
+        stats_copy(&r->total, shown);
+    stats_free(alt);
+    run_join(r);
+    if (!shown) {
+        fprintf(stderr, "Interrupted before the first window was measured; "
+                        "nothing to report\n");
+        return 130;
+    }
+    return -1;
+}
+
+/* The plain run and --skew: a warmup, then one window of -d. -1 to report
+   it, or else the exit code. */
+int run_window(run_t *r)
+{
+    const options_t *o = r->o;
+    thread_ctx_t *ctxs = r->ctxs;
+    const int num_threads = o->num_threads;
+
+    /* Warmup: until every connection is set up (wait_settled) */
+    const int settled = wait_settled(ctxs, num_threads, o->num_connections, o->warmup_max_sec);
+    if (settled < o->num_connections && g_running)
+        fprintf(stderr, "Warning: %d of %d connections still not set up after "
+                        "%ds of warmup; measuring anyway\n",
+                o->num_connections - settled, o->num_connections, o->warmup_max_sec);
+
+    /* --settle: keep the load running this much longer once every connection
+     * is up, and only then open the window. A fleet of millions takes a
+     * server a while to absorb - accepts still queued, a first garbage
+     * collection after allocating for all of them - and without a settle the
+     * window opens on that backlog and describes the tail of the connect
+     * phase rather than the steady state. Ctrl-C ends it like the warmup. */
+    if (o->settle_sec > 0 && g_running) {
+        if (o->rate > 0)
+            fprintf(stderr, "gcannon: all connections up, settling for %ds\n", o->settle_sec);
+        sleep_running(o->settle_sec * 1000L);
+    }
+
+    /* --skew: the even window, then the readings and the quiet connections;
+       the window below is the skewed one */
+    if (o->skew_on && g_running &&
+        skew_run(r) < 0 &&
+        g_running) {
+        run_join(r);
+        return 1;
+    }
+
+    /* Reset counters after warmup. Each worker zeroes its own stats from its
+     * own thread; memset-ing them here would race with the workers still
+     * incrementing those same counters (a data race / undefined behavior).
+     * The clock starts once every worker has. */
+    ctl_all(ctxs, num_threads, CTL_RESET);
+
+    if (!g_running) {
+        /* Ctrl-C before the clock started. Nothing was measured, so there is
+         * no result to print (elapsed would be ~0 and the rate absurd). */
+        run_join(r);
+        fprintf(stderr, "Interrupted during warmup; nothing was measured\n");
+        return 130;   /* 128 + SIGINT, as a shell reports an interrupted command */
+    }
+
+    /* --rate: a line a wrapper can wait on to sample anything else (a
+       server's CPU, say) over exactly the measured window; --skew marks its
+       second window the way it marks its first */
+    if (o->rate > 0)
+        fprintf(stderr, "gcannon: warmup done, measuring for %ds\n", o->duration_sec);
+    if (o->skew_on)
+        fprintf(stderr, "gcannon: skewed window open\n");
+
+    struct timespec start_time;
+    clock_gettime(CLOCK_MONOTONIC, &start_time);
+
+    for (int ticks = 0; g_running && ticks < o->duration_sec; ticks++)
+        nanosleep(&(struct timespec){ .tv_sec = 1, .tv_nsec = 0 }, NULL);
+    /* --rate: the window is over but every connection is still open; what a
+       wrapper samples now excludes the teardown (a million closes) below */
+    if (o->rate > 0)
+        fprintf(stderr, "gcannon: measurement done\n");
+    if (o->skew_on && g_running)
+        fprintf(stderr, "gcannon: skewed window closed\n");
+    run_join(r);
+
+    /* The window ends when the last worker stopped counting, not at the join:
+       each worker closes its own connections before it returns, and that
+       teardown is no part of the measurement */
+    struct timespec end_time = ctxs[0].worker.stopped_at;
+    for (int i = 1; i < num_threads; i++)
+        if (after(&ctxs[i].worker.stopped_at, &end_time))
+            end_time = ctxs[i].worker.stopped_at;
+    if (after(&start_time, &end_time))
+        clock_gettime(CLOCK_MONOTONIC, &end_time);
+    r->elapsed = secs(&start_time, &end_time);
+
+    for (int i = 0; i < num_threads; i++)
+        stats_merge(&r->total, &ctxs[i].worker.stats);
+    if (o->skew_on)
+        skew_end(r);
+    return -1;
+}
+
+int run_report(run_t *r)
+{
+    const options_t *o = r->o;
+    if (o->json_mode) {
+        report_json(r);
+    } else {
+        report_text(r);
+        if (o->rate > 0)
+            report_rate(r);
+        if (o->ramp.p99_us) ramp_print_result(r);
+        if (o->skew_on) skew_print_result(r);
+        if (o->sess_on) sess_print_result(r);
+    }
+
+    /* Check for unexpected status codes (exit code) */
+    const uint64_t unexpected = unexpected_responses(&r->total, o->expected_status);
+    int exit_code = 0;
+    if (unexpected > 0 && r->total.responses > 0) {
+        if (!o->json_mode)
+            printf("\n  WARNING: %lu/%lu responses (%.1f%%) had unexpected status (expected %dxx)\n",
+                   unexpected, r->total.responses,
+                   100.0 * unexpected / r->total.responses, o->expected_status / 100);
+        exit_code = 1;
+    }
+    /* --ramp-p99: no step kept p99 within the threshold; --session-rate: no
+       step passed */
+    if ((o->ramp.p99_us && r->ramp.best < 0) || (o->sess_on && r->sess.best < 0))
+        exit_code = 1;
+    return exit_code;
+}
+
+void run_free(run_t *r)
+{
+    for (int i = 0; i < r->o->num_threads; i++)
+        worker_destroy(&r->ctxs[i].worker);
+    free(r->ctxs);
+    templates_free(r->templates, r->num_templates);
+    free(r->ws_upgrade);
+    free(r->ws_frames);
+    free(r->total.tpl_latency);
+    free(r->ramp.steps);
+    free(r->sess.steps);
+    free(r->sess.rows);
+}
+
+/* A worker that saw Ctrl-C has left its loop without doing what it was
+   asked, so stop waiting once g_running drops; otherwise this waits forever. */
+void ctl_all(thread_ctx_t *ctxs, const int num_threads, const int bits)
+{
+    for (int i = 0; i < num_threads; i++)
+        atomic_fetch_or_explicit(&ctxs[i].worker.ctl, bits, memory_order_release);
+    for (int i = 0; i < num_threads; i++)
+        while ((atomic_load_explicit(&ctxs[i].worker.ctl, memory_order_acquire) & bits) &&
+               g_running)
+            nanosleep(&(struct timespec){ .tv_sec = 0, .tv_nsec = 100000 }, NULL); /* 100us */
+}
+
+long ms_since(const struct timespec *t0)
+{
+    struct timespec now;
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    return (now.tv_sec - t0->tv_sec) * 1000L + (now.tv_nsec - t0->tv_nsec) / 1000000L;
+}
+
+double snap_elapsed(const thread_ctx_t *ctxs, const int num_threads,
+                    const struct timespec *opened)
+{
+    struct timespec closed = *opened;
+    for (int i = 0; i < num_threads; i++)
+        if (after(&ctxs[i].worker.snap_at, &closed))
+            closed = ctxs[i].worker.snap_at;
+    return secs(opened, &closed);
+}
+
+/* Wait for the first `target` connections to settle (become ready, or fail
+ * once and retry): at least WARMUP_MIN_MS, then until they all have, for at
+ * most warmup_max_sec in all. Returns how many had. Slow setup, a WebSocket
+ * upgrade the server answers late, then stays out of the measured window,
+ * where those connections would sit idle and drag the rate down; and the cap
+ * keeps a server that never answers from stalling the run. */
+int wait_settled(thread_ctx_t *ctxs, const int num_threads, const int target,
+                 const int warmup_max_sec)
+{
+    nanosleep(&(struct timespec){ .tv_sec = 0, .tv_nsec = WARMUP_MIN_MS * 1000000L }, NULL);
+    struct timespec start;
+    clock_gettime(CLOCK_MONOTONIC, &start);
+    for (;;) {
+        int settled = 0;
+        for (int i = 0; i < num_threads; i++)
+            settled += atomic_load_explicit(&ctxs[i].worker.conns_settled,
+                                            memory_order_relaxed);
+        if (settled >= target || !g_running)
+            return settled;
+        if (ms_since(&start) >= (long)warmup_max_sec * 1000L - WARMUP_MIN_MS)
+            return settled;
+        nanosleep(&(struct timespec){ .tv_sec = 0, .tv_nsec = 1000000 }, NULL); /* 1ms */
+    }
+}
+
+void sleep_running(const long ms)
+{
+    struct timespec start;
+    clock_gettime(CLOCK_MONOTONIC, &start);
+    while (g_running) {
+        const long left = ms - ms_since(&start);
+        if (left <= 0)
+            break;
+        nanosleep(&(struct timespec){ .tv_sec = 0,
+                                      .tv_nsec = (left < 50 ? left : 50) * 1000000L }, NULL);
+    }
+}
+
+int thread_share(const int n, const int num_threads, const int i)
+{
+    return n / num_threads + (i < n % num_threads ? 1 : 0);
+}

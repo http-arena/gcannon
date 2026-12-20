@@ -5,14 +5,17 @@ WebSocket echo server that can refuse a share of upgrade handshakes.
 A refused upgrade is a failed handshake, not a response to a benchmark request.
 Refusing with a 2xx is the interesting case: it used to be tallied into
 status_2xx, which in WebSocket mode is also what gets reported as "WS frames",
-and which main.c subtracts from `responses` when checking the expected status.
-Pushing it above `responses` underflowed that unsigned subtraction.
+and which unexpected_responses (stats.c) subtracts from `responses` when
+checking the expected status. Pushing it above `responses` underflowed that
+unsigned subtraction.
 
-gcannon sends a fixed masked text frame per request (2 header + 4 mask +
-payload), so frames are a known constant size and can be counted by byte total
-rather than fully parsed. It also waits for the 101 before sending any frame,
-so the handshake reply never shares a write with frame data.
+gcannon sends a fixed masked text frame per request (a 2-, 4- or 10-byte
+header, a 4-byte mask and the payload), so frames are a known constant size
+and can be counted by byte total rather than fully parsed. It also waits for
+the 101 before sending any frame, so the handshake reply never shares a write
+with frame data.
 
+  --payload N        the size of gcannon's message (--ws-msg), echoed back
   --refuse-every N   refuse every Nth upgrade (0 = never refuse)
   --refuse-status S  status line to refuse with (default "200 OK")
   --upgrade-delay S  wait S seconds before answering each upgrade
@@ -45,6 +48,15 @@ def next_seq():
     with _seq_lock:
         _seq += 1
         return _seq
+
+
+def frame_header(n):
+    """A text frame's header for an n-byte payload, unmasked (RFC 6455 5.2)"""
+    if n < 126:
+        return bytes([0x81, n])
+    if n < 65536:
+        return bytes([0x81, 126]) + n.to_bytes(2, "big")
+    return bytes([0x81, 127]) + n.to_bytes(8, "big")
 
 
 def serve_conn(conn, args, frame_size, echo, refuse, tls_ctx):
@@ -109,8 +121,9 @@ def main():
         tls_ctx.minimum_version = ssl.TLSVersion.TLSv1_3
         tls_ctx.load_cert_chain(args.tls_cert, args.tls_key)
 
-    frame_size = 2 + 4 + args.payload            # client frames are masked
-    echo = bytes([0x81, args.payload]) + b"x" * args.payload
+    head = frame_header(args.payload)
+    frame_size = len(head) + 4 + args.payload    # client frames are masked
+    echo = head + b"x" * args.payload
     refuse = ("HTTP/1.1 %s\r\nContent-Length: 0\r\n\r\n"
               % args.refuse_status).encode("ascii")
 

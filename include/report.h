@@ -1,0 +1,31 @@
+#pragma once
+
+#include <stddef.h>
+#include <stdint.h>
+#include <stdio.h>
+#include "stats.h"
+
+struct run;
+
+/* The run's results as text, or its --json with its mode's block */
+void report_text(const struct run *r);
+void report_json(const struct run *r);
+/* --rate only: target vs achieved rate, schedule lag (and with --no-catch-up the
+   slots skipped), connections still open */
+void report_rate(const struct run *r);
+
+void format_latency(char *buf, size_t sz, uint64_t us);
+void format_count(char *buf, size_t sz, uint64_t n);
+/* A window's req/s, p50, p90, p99 and p99.9, as the step tables give them */
+void format_window(char col[5][32], const window_figs_t *w);
+
+static inline const char *plural(const uint64_t n)
+{
+    return n == 1 ? "" : "s";
+}
+
+/* n a second over sec seconds, 0 over none */
+static inline double per_sec(const uint64_t n, const double sec)
+{
+    return sec > 0 ? n / sec : 0;
+}

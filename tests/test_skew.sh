@@ -12,7 +12,8 @@
 #   kept closed    quiet connections the server closes are counted, and never
 #                  reopened; the busy ones keep going
 #   busy closed    after the skew no connection is opened: busy ones the
-#                  server closes are counted and gone, none reopened
+#                  server closes inside the skewed window are counted once
+#                  each and gone, none reopened
 #   keep           --skew-keep 2: two of the server's four CPUs keep their load
 #   active         --skew-active 20: exactly 20 connections stay busy, all on
 #                  the CPUs kept; more than those CPUs hold fails the run
@@ -92,7 +93,7 @@ stop_server() {
 
 # Runs gcannon with --json; its exit code is $rc, the JSON in $TMP/run.json.
 run_json() {
-    HOME="$TMP" "$GCANNON" "$@" --json >"$TMP/run.json" 2>"$TMP/run.err"
+    "$GCANNON" "$@" --json >"$TMP/run.json" 2>"$TMP/run.err"
     rc=$?
 }
 
@@ -127,7 +128,7 @@ else
     check "keep" 's["keep"]==2 and s["cpus"]==n and s["cpus_quiet"]==n-2 and "share_pct" not in s'
     run_json "http://127.0.0.1:$PORT/" -c 64 -t 2 -d 1s --skew-keep 2 --skew-active 20 --skew-settle 0
     check "active" 's["active"]==20 and s["connections"]-s["connections_quiet"]==20 and s["cpus_quiet"]==n-2'
-    out="$(HOME="$TMP" "$GCANNON" "http://127.0.0.1:$PORT/" -c 64 -t 2 -d 1s --skew-keep 1 \
+    out="$("$GCANNON" "http://127.0.0.1:$PORT/" -c 64 -t 2 -d 1s --skew-keep 1 \
            --skew-active 60 --skew-settle 0 2>&1)"; rcx=$?
     if (( rcx != 0 )) && grep -qF "the CPU that keeps its load holds" <<<"$out"; then
         pass "active too many" "$(grep -F Error <<<"$out")"
@@ -138,7 +139,7 @@ else
     check "groups" 's["cpus"]==n and s["cpus_quiet"]==n//2 and s["agreement"]>=0.9 and s["looks"]==16 and s["connections"]==64 and 0<s["connections_quiet"]<64 and s["connections_unplaced"]<=2 and s["quiet_closed_by_server"]==0 and s["even"]["rps"]>0 and s["ratio"]>0 and d["rps"]>0 and d["reconnects"]==0'
 
     # ── report ──
-    out="$(HOME="$TMP" "$GCANNON" "http://127.0.0.1:$PORT/" -c 64 -t 2 -d 1s --skew 50% \
+    out="$("$GCANNON" "http://127.0.0.1:$PORT/" -c 64 -t 2 -d 1s --skew 50% \
            --skew-settle 0 2>&1)"
     if grep -qF "Skew:      a window with every connection busy" <<<"$out" &&
        grep -qE "Skew:       $((NPROC / 2)) of $NPROC server CPUs quiet: [0-9]+ of 64 connections" <<<"$out" &&
@@ -166,10 +167,20 @@ else
     check "kept closed" 's["connections_quiet"]>0 and s["quiet_closed_by_server"]==s["connections_quiet"] and s["busy_closed_by_server"]==0 and d["reconnects"]==0 and d["errors"]["read"]==0 and d["rps"]>0'
     stop_server
 
-    # ── busy closed: the server closes every connection after 5,000 answers ──
-    start_server capped --procs 4 --max-requests 5000
-    run_json "http://127.0.0.1:$PORT/" -c 64 -t 2 -d 2s --skew-keep 2 --skew-settle 1s
-    check "busy closed" 's["busy_closed_by_server"]>0 and s["busy_closed_by_server"]<=s["connections"]-s["connections_quiet"] and d["reconnects"]==0'
+    # ── busy closed: half a second into the skewed window the server closes
+    #    every connection still sending. Each counts once, as busy, none is
+    #    reopened, and the window measured the traffic before the closes ──
+    start_server capped --procs 4 --close-on-signal 0.5
+    "$GCANNON" "http://127.0.0.1:$PORT/" -c 64 -t 2 -d 2s --skew-keep 2 --skew-settle 1s \
+        --json >"$TMP/run.json" 2>"$TMP/run.err" &
+    gpid=$!
+    for _ in $(seq 1 400); do
+        grep -q '^gcannon: skewed window open' "$TMP/run.err" 2>/dev/null && break
+        sleep 0.05
+    done
+    kill -USR1 "$SERVER" 2>/dev/null
+    wait "$gpid"; rc=$?
+    check "busy closed" 's["busy_closed_by_server"]>0 and s["busy_closed_by_server"]==s["connections"]-s["connections_quiet"] and s["quiet_closed_by_server"]==0 and d["reconnects"]==0 and d["rps"]>0'
     stop_server
 
     # ── cost: the second request moves onto the CPUs kept; nothing goes quiet ──
@@ -180,7 +191,7 @@ else
     start_server cost --procs 4
     run_json "http://127.0.0.1:$PORT/" "${COST[@]}"
     check "cost" 's["cost"]["cpus_switched"]==2 and s["cost"]["connections_switched"]==16 and s["cpus_quiet"]==0 and s["connections_quiet"]==0 and s["agreement"]>=0.9 and all(0.9<=r["ratio"]<=1.1 for w in ("even", "skewed") for r in s["cost"][w]) and s["cost"]["even"][1]["p50_us"]>=200 and s["cost"]["skewed"][1]["p50_us"]>=200 and 0.9<=d["rate"]["ratio"]<=1.1 and len(d["per_template"])==2'
-    out="$(HOME="$TMP" "$GCANNON" "http://127.0.0.1:$PORT/" "${COST[@]}" 2>&1)"
+    out="$("$GCANNON" "http://127.0.0.1:$PORT/" "${COST[@]}" 2>&1)"
     if grep -qF "Skew:      a window with 16 connections on the second request, spread over the server's CPUs; then 16 connections on 2 of its CPUs take it" <<<"$out" &&
        grep -qE "Skew: +16 of 64 connections, on 2 of $NPROC server CPUs, took the second request" <<<"$out" &&
        grep -qE "second request: even [0-9.]+ of its rate \(p99 [^)]+\), skewed [0-9.]+ \(p99 [^)]+\)" <<<"$out" &&
@@ -200,7 +211,7 @@ else
     # (a few more on a slow box, from just after the switch); before 0.16.1
     # the 16 sent them back to back, thousands of them.
     start_server costlog --procs 4 --log "$TMP/requests.log"
-    { HOME="$TMP" "$GCANNON" "http://127.0.0.1:$PORT/" "${COST[@]}" 2>&1 >/dev/null; } |
+    { "$GCANNON" "http://127.0.0.1:$PORT/" "${COST[@]}" 2>&1 >/dev/null; } |
         while IFS= read -r line; do printf '%s %s\n' "$(date +%s%N)" "$line"; done >"$TMP/costlog.err"
     stop_server
     if shown="$(python3 -I -c '
@@ -237,7 +248,7 @@ else
     run_json "http://127.0.0.1:$PORT/" -c 16 -t 2 -d 1s --skew 50% --skew-settle 0 --skew-cpus "$cpus"
     check "server CPUs" 's["server_cpus"]==sys.argv[4] and s["cpus"]==n and s["cpus_quiet"]==n//2 and s["connections_quiet"]>0' "$cpus"
     other="$(python3 -c 'import os,sys; c=set(map(int,sys.argv[1].split(","))); print(next(x for x in range(4096) if x not in c))' "$cpus")"
-    out="$(HOME="$TMP" "$GCANNON" "http://127.0.0.1:$PORT/" -c 16 -t 2 -d 1s --skew 50% --skew-settle 0 \
+    out="$("$GCANNON" "http://127.0.0.1:$PORT/" -c 16 -t 2 -d 1s --skew 50% --skew-settle 0 \
            --skew-cpus "$other" 2>&1)"; rcx=$?
     if (( rcx != 0 )) && grep -qF "no reading placed a connection on a CPU" <<<"$out"; then
         pass "other CPUs" "--skew-cpus $other: $(grep -F Error <<<"$out")"
@@ -259,7 +270,7 @@ stop_server
 check_err() {
     local name="$1" want="$2"; shift 2
     local out rcx
-    out="$(HOME="$TMP" "$GCANNON" "$@" 2>&1)"; rcx=$?
+    out="$("$GCANNON" "$@" 2>&1)"; rcx=$?
     if (( rcx != 0 )) && grep -qF -- "$want" <<<"$out"; then
         pass "$name" "$(head -1 <<<"$out")"
     else
@@ -273,12 +284,9 @@ check_err "skew not a number" "takes a share of the server's CPUs"        "$U" -
 check_err "settle alone"      "--skew-settle needs --skew"                "$U" -c 8 -t 2 -d 1s --skew-settle 5s
 check_err "settle negative"   "--skew-settle must not be negative"        "$U" -c 8 -t 2 -d 1s --skew 50% --skew-settle -1s
 check_err "skew with --rate"  "--skew cannot be combined with --rate"     "$U" -c 8 -t 2 -d 1s --skew 50% --rate 100
-check_err "skew with --idle"  "--skew cannot be combined with --idle"     "$U" -c 8 -t 2 -d 1s --skew 50% --idle 2
 check_err "skew with -r"      "--skew cannot be combined with -r"         "$U" -c 8 -t 2 -d 1s --skew 50% -r 10
 check_err "skew with --ws"    "--skew cannot be combined with --ws"       "$U" -c 8 -t 2 -d 1s --skew 50% --ws
-check_err "skew with --tui"   "--skew cannot be combined with --tui"      "$U" -c 8 -t 2 -d 1s --skew 50% --tui
 check_err "skew with p99"     "--skew cannot be combined with --ramp-p99" "$U" -c 8 -t 2 -d 1s --skew 50% --ramp-p99 5ms
-check_err "skew with ramp-up" "--skew cannot be combined with --ramp-up"  "$U" -c 8 -t 2 -d 2s --skew 50% --ramp 4 --ramp-up 1s
 check_err "skew over https"   "--skew takes http:// only"                 "https://127.0.0.1:1/" -c 8 -t 2 -d 1s --skew 50%
 check_err "cpus alone"        "--skew-cpus needs --skew"                  "$U" -c 8 -t 2 -d 1s --skew-cpus 0-3
 check_err "keep of none"      "--skew-keep takes a number of the server's CPUs" "$U" -c 8 -t 2 -d 1s --skew-keep 0
@@ -301,8 +309,8 @@ check_err "cost one request"  "--skew-cost takes two --raw templates"     "$U" -
 
 # ── nothing changes without it ──
 start_server plain --procs 1
-out="$(HOME="$TMP" "$GCANNON" "http://127.0.0.1:$PORT/" -c 8 -t 1 -d 1s 2>&1)"
-json="$(HOME="$TMP" "$GCANNON" "http://127.0.0.1:$PORT/" -c 8 -t 1 -d 1s --json 2>/dev/null)"
+out="$("$GCANNON" "http://127.0.0.1:$PORT/" -c 8 -t 1 -d 1s 2>&1)"
+json="$("$GCANNON" "http://127.0.0.1:$PORT/" -c 8 -t 1 -d 1s --json 2>/dev/null)"
 if grep -qE 'Skew|even window' <<<"$out"; then
     fail "no flags" "skew lines printed without --skew"
 elif grep -qE '"skew"' <<<"$json"; then

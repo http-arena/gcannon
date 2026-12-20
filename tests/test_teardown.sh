@@ -68,7 +68,7 @@ established() { ss -Htn state established "( dport = :$PORT )" | wc -l; }
 # Runs gcannon (--json) to completion, then counts what it left established.
 # Prints: <established after exit> <elapsed_sec> <connections_active>
 run_and_count() {
-    HOME="$TMP" "$GCANNON" "http://127.0.0.1:$PORT/" "$@" --json >"$TMP/run.json" 2>"$TMP/run.err"
+    "$GCANNON" "http://127.0.0.1:$PORT/" "$@" --json >"$TMP/run.json" 2>"$TMP/run.err"
     local left
     left="$(established)"
     python3 -c '

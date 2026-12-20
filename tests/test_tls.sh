@@ -95,7 +95,7 @@ start_server() {
 check() {
     local name="$1" asserts="$2"; shift 3
     local json
-    json="$(HOME="$TMP" "$GCANNON" "$@" --json 2>"$TMP/$name.stderr")"
+    json="$("$GCANNON" "$@" --json 2>"$TMP/$name.stderr")"
     local result
     result="$(printf '%s' "$json" | STDERR_FILE="$TMP/$name.stderr" python3 -c '
 import json, os, sys

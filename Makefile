@@ -1,11 +1,18 @@
 CC      = gcc
-CFLAGS  = -O2 -Wall -Wextra -march=native -Iinclude -DUSE_PICO -Iexternal/picohttpparser
-LDFLAGS = -luring -lpthread -lssl -lcrypto
+# -falign-functions=64: every function starts on a cache line, so the event
+# loops, and what they call for each response, keep their speed whatever an
+# edit adds or removes before them. Unaligned, one build measured 0.8% slower
+# than another at -p 16, and 0.8% faster once both were aligned.
+CFLAGS  = -O2 -Wall -Wextra -march=native -falign-functions=64 -Iinclude -DUSE_PICO \
+          -Iexternal/picohttpparser
+LDFLAGS = -luring -lpthread -lssl -lcrypto -lm
 
 BUILDDIR = build
 
-SRC      = src/main.c src/worker.c src/http.c src/ws.c src/stats.c src/tui.c src/history.c \
-           src/ktls.c
+SRC      = src/main.c src/options.c src/templates.c src/run.c \
+           src/report.c src/ramp.c src/sessions.c src/skew.c \
+           src/worker.c src/worker_session.c src/worker_skew.c \
+           src/http.c src/ws.c src/stats.c src/ktls.c
 OBJ      = $(patsubst src/%.c,$(BUILDDIR)/%.o,$(SRC))
 DEP      = $(OBJ:.o=.d)
 PICO_OBJ = $(BUILDDIR)/picohttpparser.o
@@ -28,19 +35,16 @@ $(BUILDDIR):
 clean:
 	rm -rf $(BUILDDIR) $(BIN)
 
-# ── tests ───────────────────────────────────────────────────────────
-
 TESTDIR   = tests
 TEST_SRC  = $(TESTDIR)/test_http_parser.c src/http.c external/picohttpparser/picohttpparser.c
 TEST_BIN  = $(BUILDDIR)/test_http_parser
 RING_TEST_BIN = $(BUILDDIR)/test_buf_ring
-RING_TEST_OBJ = $(filter-out $(BUILDDIR)/main.o $(BUILDDIR)/worker.o,$(OBJ))
 
-$(TEST_BIN): $(TEST_SRC) | $(BUILDDIR)
+$(TEST_BIN): $(TEST_SRC) include/http.h | $(BUILDDIR)
 	$(CC) $(CFLAGS) -o $@ $(TEST_SRC)
 
-$(RING_TEST_BIN): $(TESTDIR)/test_buf_ring.c src/worker.c include/worker.h include/constants.h $(RING_TEST_OBJ) $(PICO_OBJ) | $(BUILDDIR)
-	$(CC) $(CFLAGS) -o $@ $< $(RING_TEST_OBJ) $(PICO_OBJ) $(LDFLAGS)
+$(RING_TEST_BIN): $(TESTDIR)/test_buf_ring.c src/worker_internal.h $(wildcard include/*.h) | $(BUILDDIR)
+	$(CC) $(CFLAGS) -o $@ $< $(LDFLAGS)
 
 KTLS_TEST_SRC = $(TESTDIR)/test_ktls.c src/ktls.c
 KTLS_TEST_BIN = $(BUILDDIR)/test_ktls

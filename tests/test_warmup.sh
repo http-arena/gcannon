@@ -84,7 +84,7 @@ if ! start_ws slow --upgrade-delay "$UPGRADE_DELAY"; then
     failures=$((failures + 1))
 else
     t0="$(now_ms)"
-    json="$(HOME="$TMP" "$GCANNON" "http://127.0.0.1:$PORT/ws" --ws \
+    json="$("$GCANNON" "http://127.0.0.1:$PORT/ws" --ws \
                 -c 8 -t 2 -p 1 -d "${DURATION_S}s" --json 2>/dev/null)"
     wall=$(( $(now_ms) - t0 ))
 
@@ -117,7 +117,7 @@ fi
 
 # ── a refused connection counts as settled, so warmup doesn't wait it out ──
 t0="$(now_ms)"
-json="$(HOME="$TMP" "$GCANNON" "$DEAD_URL" -c 8 -t 2 -d 1s --json 2>/dev/null)"
+json="$("$GCANNON" "$DEAD_URL" -c 8 -t 2 -d 1s --json 2>/dev/null)"
 wall=$(( $(now_ms) - t0 ))
 cerr="$(printf '%s' "$json" | python3 -c '
 import json, sys
@@ -150,8 +150,7 @@ if ! start_ws stall --upgrade-delay 60; then
     echo "    FAIL  stalled-upgrade server never started"
     failures=$((failures + 1))
 else
-    mkdir -p "$TMP/int-home"
-    HOME="$TMP/int-home" "$GCANNON" "http://127.0.0.1:$PORT/ws" --ws \
+    "$GCANNON" "http://127.0.0.1:$PORT/ws" --ws \
         -c 8 -t 2 -d 3s --json >"$TMP/int.out" 2>"$TMP/int.err" &
     gpid=$!
     # A background job starts with SIGINT ignored, so wait for gcannon's own
@@ -181,8 +180,6 @@ else
             problems="${problems:+$problems; }no 'Interrupted during warmup' on stderr"
         [[ -s "$TMP/int.out" ]] &&
             problems="${problems:+$problems; }printed a result for a run that never started"
-        [[ -e "$TMP/int-home/.gcannon/history.bin" ]] &&
-            problems="${problems:+$problems; }saved the unmeasured run to the history"
         if [[ -z "$problems" ]]; then
             printf '    ok    ctrl-c in warmup  exited %sms after SIGINT, rc=%s\n' "$wall" "$rc"
         else

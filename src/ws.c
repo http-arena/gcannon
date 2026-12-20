@@ -3,8 +3,6 @@
 #include <stdio.h>
 #include <stdlib.h>
 
-/* ── Parser ────────────────────────────────────────────────────────── */
-
 void ws_parser_reset(ws_parser_t *p)
 {
     memset(p, 0, sizeof(*p));
@@ -91,16 +89,13 @@ int ws_parse_frames(ws_parser_t *p, const uint8_t *data, int len)
     return p->completed_count;
 }
 
-/* ── Frame builder ─────────────────────────────────────────────────── */
-
+/* A text frame as a client sends it (RFC 6455 5.2): FIN and opcode 1, the mask
+   bit with the length, then the masking key and the payload masked with it. A
+   benchmark needs no random key, so it is fixed. */
 int ws_build_frame(uint8_t *out, const uint8_t *payload, int payload_len)
 {
     int pos = 0;
-
-    /* byte 0: FIN=1, opcode=1 (text) */
     out[pos++] = 0x81;
-
-    /* byte 1: MASK=1 + length */
     if (payload_len < 126) {
         out[pos++] = 0x80 | (uint8_t)payload_len;
     } else if (payload_len < 65536) {
@@ -112,21 +107,15 @@ int ws_build_frame(uint8_t *out, const uint8_t *payload, int payload_len)
         for (int i = 7; i >= 0; i--)
             out[pos++] = ((uint64_t)payload_len >> (i * 8)) & 0xFF;
     }
-
-    /* 4-byte masking key (fixed — doesn't need to be random for benchmarking) */
-    uint8_t mask[4] = { 0x12, 0x34, 0x56, 0x78 };
+    const uint8_t mask[4] = { 0x12, 0x34, 0x56, 0x78 };
     memcpy(out + pos, mask, 4);
     pos += 4;
-
-    /* masked payload */
     for (int i = 0; i < payload_len; i++)
         out[pos + i] = payload[i] ^ mask[i & 3];
     pos += payload_len;
 
     return pos;
 }
-
-/* ── Upgrade request builder ───────────────────────────────────────── */
 
 int ws_build_upgrade_request(char *out, int buf_size,
                              const char *host, int port, const char *path)
